@@ -195,10 +195,11 @@ enum TabSlide {
         if !interrupted { kept[old] = leaving }
         let arriving = others[new].flatMap { $0.picture.bounds.width == area.width ? $0 : nil }
 
-        let stage = UIView(frame: tabs.view.bounds)
-        stage.isUserInteractionEnabled = false
+        let stage = Stage(frame: tabs.view.bounds)
+        stage.page = area
         let travel = CGFloat(to - from) * area.width
         let length = PageMotion.length(abs(to - from))
+        stage.landing = CACurrentMediaTime() + length
         let bars = cross(leaving, arriving, width: area.width, in: stage, over: length)
 
         let blur = ExposureView(frame: stage.bounds)
@@ -326,6 +327,21 @@ enum TabSlide {
         }
         UIView.animate(withDuration: length * 0.5, delay: length * 0.25) { new?.picture.alpha = 1 }
         return glass
+    }
+
+    /// What the pictures are on. It takes no touches: the first one on the tab
+    /// clears it away, as the tab under it is about to move.
+    private final class Stage: UIView {
+        var page = CGRect.zero
+        /// When the tab under it is in place.
+        var landing: CFTimeInterval = 0
+
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            if event?.type == .touches, page.contains(point) {
+                UIView.animate(withDuration: 0.1, delay: max(landing - CACurrentMediaTime(), 0)) { self.alpha = 0 }
+            }
+            return false
+        }
     }
 
     /// Hides the buttons in a picture of a title bar.
