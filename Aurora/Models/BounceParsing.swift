@@ -256,6 +256,94 @@ nonisolated enum BounceParsing {
     }
 }
 
+// MARK: - Which mail a notice is about
+
+/// Matches a failure notice to the mail it's about, of every mail sent.
+///
+/// From surest to least: the mail whose `Message-ID` it quotes, the mail whose
+/// thread it's in, then the failed address — and that only for someone mailed
+/// before it came, since an address that bounced for another mail, months
+/// ago, says nothing about this one.
+nonisolated struct BounceMatcher {
+    struct Sent {
+        let contactID: String
+        /// Where the contact is mailed. Any case.
+        let address: String
+        let sentAt: Date?
+        let messageID: String?
+        let threadID: String?
+    }
+
+    struct Match: Equatable {
+        let contactID: String
+        /// The address the bounce is kept under.
+        let address: String
+        let failure: BounceFailure
+    }
+
+    private var byMessage: [String: Sent] = [:]
+    private var byThread: [String: Sent] = [:]
+    private var byAddress: [String: [Sent]] = [:]
+    /// Slack for the phone's clock and Gmail's differing.
+    private static let slack: TimeInterval = 5 * 60
+
+    init(_ mails: [Sent]) {
+        for mail in mails {
+            if let id = mail.messageID { byMessage[id] = mail }
+            if let id = mail.threadID { byThread[id] = mail }
+            byAddress[mail.address.lowercased(), default: []].append(mail)
+        }
+    }
+
+    /// Whether the thread alone names the mail, so its original needn't be
+    /// looked up.
+    func knowsThread(_ threadID: String?) -> Bool {
+        threadID.flatMap { byThread[$0] } != nil
+    }
+
+    /// The people a notice's `failures` are about. Empty when it matches no
+    /// mail sent.
+    func matches(_ failures: [BounceFailure], originalMessage: String?, threadID: String?, at: Date) -> [Match] {
+        guard let first = failures.first else { return [] }
+        // One mail goes to one person, so any failure in its notice is theirs.
+        if let mail = originalMessage.flatMap({ byMessage[$0] }) ?? threadID.flatMap({ byThread[$0] }) {
+            let address = mail.address.lowercased()
+            return [Match(contactID: mail.contactID, address: address,
+                          failure: failures.first { $0.address == address } ?? first)]
+        }
+        var found: [Match] = []
+        for failure in failures {
+            for mail in byAddress[failure.address] ?? [] {
+                guard let sentAt = mail.sentAt, sentAt <= at.addingTimeInterval(Self.slack),
+                      !found.contains(where: { $0.contactID == mail.contactID }) else { continue }
+                found.append(Match(contactID: mail.contactID, address: failure.address, failure: failure))
+            }
+        }
+        return found
+    }
+}
+
+nonisolated extension BounceParsing {
+    /// How many addresses one search names.
+    static let addressesPerSearch = 15
+
+    /// Searches for failure notices that name any of `addresses`, whoever
+    /// sent them: a server with a sender and subject of its own is missed by
+    /// `noticeQuery`, but still says which address failed.
+    static func addressQueries(_ addresses: [String]) -> [String] {
+        stride(from: 0, to: addresses.count, by: addressesPerSearch).map { start in
+            let group = addresses[start..<min(start + addressesPerSearch, addresses.count)]
+            return "{" + group.map { "\"\($0)\"" }.joined(separator: " ") + "} " + failureWords
+        }
+    }
+
+    private static let failureWords = "{undeliverable undelivered \"delivery failed\" \"delivery failure\" "
+        + "\"delivery has failed\" \"not delivered\" \"wasn't delivered\" \"could not be delivered\" "
+        + "\"couldn't be delivered\" \"failed permanently\" \"permanent error\" \"user unknown\" "
+        + "\"no such user\" \"address rejected\" \"mailbox unavailable\" \"mailbox full\"} "
+        + "-from:me newer_than:120d"
+}
+
 // MARK: - Reading a whole notice
 
 /// One address a notice says wasn't delivered.

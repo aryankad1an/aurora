@@ -33,6 +33,69 @@ extension BounceReason {
     }
 }
 
+/// The check for bounces: the button that starts one and when it last ran, or
+/// how far the one running has got.
+struct BounceCheckBar: View {
+    let sync: ReplySync
+    let onCheck: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(sync.isCheckingBounces ? sync.progress.label : "Check for bounces")
+                        .displayFont(17)
+                        .foregroundStyle(.ink)
+                        .contentTransition(.opacity)
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        Text(detail(now: context.date))
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(hasIssue ? .statusInvalid : .inkMuted)
+                            .contentTransition(.numericText())
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(sync.isCheckingBounces ? "Stop" : "Check") {
+                    Haptics.press()
+                    if sync.isCheckingBounces { sync.stop("Stopped.") } else { onCheck() }
+                }
+                .font(.subheadline.weight(.semibold))
+                .fixedSize()
+                .secondaryButton()
+                .disabled(sync.isSyncing && !sync.isCheckingBounces)
+            }
+            if sync.isCheckingBounces {
+                // Never quite empty: from the tap, it's under way.
+                ProgressView(value: max(0.02, sync.progress.overall))
+                    .tint(.clay)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Theme.Motion.snappy, value: sync.isCheckingBounces)
+        .animation(Theme.Motion.snappy, value: sync.progress.overall)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var hasIssue: Bool { !sync.isCheckingBounces && sync.lastBounceCheck?.issue != nil }
+
+    private func detail(now: Date) -> String {
+        if sync.isCheckingBounces {
+            let progress = sync.progress
+            let percent = "\(Int((progress.overall * 100).rounded()))%"
+            guard progress.total > 0 else { return percent }
+            return "\(percent) · \(min(progress.done, progress.total)) of \(progress.total) \(progress.unit)"
+        }
+        guard let last = sync.lastBounceCheck else { return "Not checked yet" }
+        if let issue = last.issue { return issue }
+        let when = now.timeIntervalSince(last.at) < 60
+            ? "just now" : last.at.formatted(.relative(presentation: .named))
+        let mails = "\(last.mails) \(last.mails == 1 ? "mail" : "mails") checked \(when)"
+        return last.found > 0 ? "\(last.found) new · \(mails)" : mails
+    }
+}
+
 /// The card a list of bounces opens with: how many, and the one action that
 /// deals with all of them.
 struct BounceSummaryCard: View {

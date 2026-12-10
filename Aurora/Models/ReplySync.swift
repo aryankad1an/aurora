@@ -139,7 +139,7 @@ final class ReplySync {
     /// Stop the running check at its next step or batch of reads. What it has
     /// read is kept, and the next check reads from where this one began.
     func stop(_ reason: String) {
-        guard isSyncing else { return }
+        guard isSyncing || isCheckingBounces else { return }
         stopReason = reason
     }
 
@@ -197,6 +197,11 @@ final class ReplySync {
     /// When each dismissed bounce was dismissed: only a notice that arrives
     /// after that brings the contact back.
     private var dismissedBounces: [Contact.ID: Date] = [:]
+    /// Whether the mailbox is being checked for bounces alone (`checkBounces`).
+    /// `progress` says how far it has got.
+    private(set) var isCheckingBounces = false
+    /// The last check that looked for bounces, however it ended. Saved.
+    private(set) var lastBounceCheck: BounceCheckRecord?
     private var bounceFile: JSONFile<BounceLog>?
     /// Up to when this account's mail has been read: the next check reads only
     /// what has come since (see `ReplyCheckpoint`). Saved per account.
@@ -253,6 +258,7 @@ final class ReplySync {
         bounces = Dictionary(log.bounces.map { ($0.contactID, $0) }, uniquingKeysWith: { $0.at > $1.at ? $0 : $1 })
         seenBounceMessages = []
         dismissedBounces = log.dismissed
+        lastBounceCheck = log.lastCheck
         let checkpointFile = JSONFile<ReplyCheckpoint>(name: "reply-checkpoint-\(account).json")
         self.checkpointFile = checkpointFile
         checkpoint = checkpointFile.load() ?? ReplyCheckpoint()
@@ -319,7 +325,8 @@ final class ReplySync {
             seenBounceMessages = Set(seenBounceOrder)
         }
         bounceFile?.save(BounceLog(bounces: Array(bounces.values), seenMessageIDs: seenBounceOrder,
-                                   dismissed: dismissedBounces, parserVersion: BounceParsing.version))
+                                   dismissed: dismissedBounces, parserVersion: BounceParsing.version,
+                                   lastCheck: lastBounceCheck))
     }
 
     private static let seenBounceLimit = 3000
@@ -596,6 +603,12 @@ final class ReplySync {
             checkpoint.complete(startedAt: startedAt, openThreadIDs: checked.openThreadIDs,
                                 failedThreadIDs: failedThreads, failedNotices: unfinished)
             checkpointFile?.save(checkpoint)
+            if !outcome.readNothing {
+                let found = Set(bounces.keys).subtracting(bouncedBefore).count
+                lastBounceCheck = BounceCheckRecord(at: .now,
+                                                    mails: Self.checkable(sends, excluding: excludingContactIDs).count,
+                                                    found: found, issue: nil)
+            }
             saveBounces()
             // A run where every request failed (offline, Gmail down) read
             // nothing, and stamping it "Checked just now" would say the silence
@@ -674,6 +687,127 @@ final class ReplySync {
         return issues
     }
 
+    // MARK: - Bounces alone
+
+    /// A bounce check's steps, in order.
+    nonisolated static let bounceSteps = ["Reading failure notices", "Reading “no longer here” replies",
+                                          "Searching for each address"]
+
+    /// Check every mail of the last 120 days for a bounce, and nothing else —
+    /// so in seconds, where a whole check reads threads for replies too.
+    ///
+    /// Three searches of the mailbox, Spam and Trash included, each for what
+    /// the others miss:
+    ///
+    /// 1. failure notices, by the usual senders and subjects;
+    /// 2. answers from the recipient's side saying the address is dead;
+    /// 3. anything about a failed delivery that names an address mailed,
+    ///    whoever sent it: many addresses to a search, and only those with
+    ///    neither an answer nor a bounce yet.
+    ///
+    /// `BounceMatcher` says whose each is, and one settled is never read again. The
+    /// reply checkpoint stays where it is, since replies aren't read.
+    /// Waits for a bounce check the send queue started; does nothing during a
+    /// whole check, which looks for the same.
+    func checkBounces(gathering gather: () async -> Inputs) async {
+        guard !isSyncing, !isCheckingBounces, reader != nil else { return }
+        isCheckingBounces = true
+        stopReason = nil
+        needsReconnect = false
+        progress = Progress(label: "Getting ready", steps: Self.bounceSteps.count)
+        let inputs = await gather()
+        _ = await sendingCheck?.value
+        let before = Set(bounces.keys)
+        let mails = Self.checkable(inputs.sends, excluding: inputs.excludingContactIDs)
+        let task = Task { [weak self] () -> Int in
+            guard let self else { return 0 }
+            let issue = await findBounces(inputs, mails: mails)
+            for id in inputs.excludingContactIDs { bounces[id] = nil }
+            let found = Set(bounces.keys).subtracting(before).count
+            // Stopped before it read anything new, the one before still stands.
+            if stopReason == nil || found > 0 {
+                lastBounceCheck = BounceCheckRecord(at: .now, mails: mails.count, found: found, issue: issue)
+            }
+            saveBounces()
+            return found
+        }
+        sendingCheck = task
+        _ = await task.value
+        sendingCheck = nil
+        // A whole check asked for meanwhile is stopped along with this one.
+        if !isSyncing { stopReason = nil }
+        isCheckingBounces = false
+        progress = Progress()
+    }
+
+    /// The three searches. What went wrong, if anything did.
+    private func findBounces(_ inputs: Inputs, mails: [MailSend]) async -> String? {
+        func begin(_ step: Int) throws {
+            try checkStopped()
+            progress = Progress(label: Self.bounceSteps[step - 1], step: step, steps: Self.bounceSteps.count)
+        }
+        do {
+            var scan = NoticeScan()
+            func add(_ other: NoticeScan) {
+                scan.read += other.read
+                scan.failed += other.failed
+                scan.more = scan.more || other.more
+            }
+            try begin(1)
+            add(try await scanInbox(sends: inputs.sends, emailByContact: inputs.emailByContact, since: nil))
+            try begin(2)
+            add(try await scanDeadAddressNotices(sends: inputs.sends, emailByContact: inputs.emailByContact, since: nil))
+            try begin(3)
+            let addresses = Set(mails.lazy.filter { !$0.hasReplied && self.bounces[$0.contactID] == nil }
+                .compactMap { inputs.emailByContact[$0.contactID]?.lowercased() })
+                .filter(Self.isSearchable).sorted()
+            add(try await scanAddresses(addresses, matcher: Self.matcher(inputs.sends, emailByContact: inputs.emailByContact)))
+            if scan.failed > 0 {
+                return scan.read == 0 ? "Couldn't reach Gmail" : "\(scan.failed) couldn't be read"
+            }
+            return scan.more ? "More left to read. Check again" : nil
+        } catch let error as GmailAuthError where error.needsReconnect {
+            needsReconnect = true
+            return "Reconnect Gmail in Settings"
+        } catch {
+            return error.isCancellation ? "Stopped" : error.localizedDescription
+        }
+    }
+
+    /// Find and read the notices that name any of `addresses`.
+    private func scanAddresses(_ addresses: [String], matcher: BounceMatcher) async throws -> NoticeScan {
+        guard let reader else { throw GmailAuthError.notConnected }
+        var scan = NoticeScan()
+        var ids: [String] = []
+        count(addresses.count, "addresses")
+        for query in BounceParsing.addressQueries(addresses) {
+            try checkStopped()
+            do {
+                let list = try await Self.listBounceNotices(base: query, limit: 200, skipping: seenBounceMessages,
+                                                            reader: reader)
+                for id in list.ids where !ids.contains(id) { ids.append(id) }
+                scan.read += 1
+            } catch let error as GmailAuthError where error.endsRun {
+                throw error
+            } catch {
+                if error.isCancellation { throw error }
+                scan.failed += 1
+            }
+            progress.done = min(progress.done + BounceParsing.addressesPerSearch, addresses.count)
+        }
+        let read = try await readAndMatch(ids, matcher: matcher)
+        scan.read += read.read
+        scan.failed += read.failed
+        return scan
+    }
+
+    /// The mails a bounce check covers: sent in its window, to contacts still
+    /// valid.
+    private static func checkable(_ sends: [MailSend], excluding: Set<String>) -> [MailSend] {
+        let cutoff = Date.now.addingTimeInterval(-checkWindow)
+        return sends.filter { ($0.sentAt ?? .distantPast) > cutoff && !excluding.contains($0.contactID) }
+    }
+
     // MARK: - While sending
 
     /// The bounce check the send queue started, while it runs.
@@ -691,7 +825,7 @@ final class ReplySync {
     /// running, which will find the same. Returns how many bounces it found.
     @discardableResult
     func checkBouncesWhileSending(sends: [MailSend], emailByContact: [String: String], since: Date) async -> Int {
-        guard !isSyncing, sendingCheck == nil, reader != nil else { return 0 }
+        guard !isSyncing, !isCheckingBounces, sendingCheck == nil, reader != nil else { return 0 }
         let task = Task { [weak self] () -> Int in
             guard let self else { return 0 }
             defer { progress = Progress() }
@@ -1193,6 +1327,7 @@ final class ReplySync {
         /// Gmail's id for the original mail, found from the `Message-ID` the
         /// notice quotes back.
         let originalGmailID: String?
+        let threadID: String?
     }
 
     /// Read bounces found in their mail's own thread. The thread already names
@@ -1244,25 +1379,10 @@ final class ReplySync {
     /// each to the send it's about. Only notices not read before are fetched,
     /// so after the first sync this is one small request.
     ///
-    /// A notice is matched by the `Message-ID` it quotes back, which names the
-    /// exact mail. When it doesn't quote one, or the mail can't be found, it's
-    /// matched by address instead — and then only against a contact who was
-    /// mailed before it arrived: an address that bounced for someone else,
-    /// months ago, says nothing about this send.
+    /// `BounceMatcher` says which mail each is about.
     private func scanInbox(sends: [MailSend], emailByContact: [String: String],
                            since: Date?, limit: Int = bounceListLimit) async throws -> NoticeScan {
         guard let reader else { throw GmailAuthError.notConnected }
-        var contactsByAddress: [String: [String]] = [:]
-        for (contactID, address) in emailByContact {
-            contactsByAddress[address.lowercased(), default: []].append(contactID)
-        }
-        var sentAtByContact: [String: [Date]] = [:]
-        var contactByGmailID: [String: String] = [:]
-        for send in sends {
-            if let at = send.sentAt { sentAtByContact[send.contactID, default: []].append(at) }
-            if let id = send.gmailMessageID { contactByGmailID[id] = send.contactID }
-        }
-
         let list: NoticeList
         do {
             list = try await Self.listBounceNotices(matching: ReplyCheckpoint.searchTerm(after: since), limit: limit,
@@ -1272,54 +1392,46 @@ final class ReplySync {
         } catch {
             return NoticeScan(failed: 1)
         }
-        let unread = list.ids.filter(Self.isSafePathComponent)
-        guard !unread.isEmpty else { return NoticeScan(read: 1, more: list.more) }
+        var scan = try await readAndMatch(list.ids, matcher: Self.matcher(sends, emailByContact: emailByContact))
+        scan.read += 1
+        scan.more = list.more
+        return scan
+    }
 
+    private static func matcher(_ sends: [MailSend], emailByContact: [String: String]) -> BounceMatcher {
+        BounceMatcher(sends.compactMap { send in
+            emailByContact[send.contactID].map {
+                .init(contactID: send.contactID, address: $0, sentAt: send.sentAt,
+                      messageID: send.gmailMessageID, threadID: send.gmailThreadID)
+            }
+        })
+    }
+
+    /// Read the notices `ids` whole and keep a bounce for each mail they say
+    /// failed.
+    private func readAndMatch(_ ids: [String], matcher: BounceMatcher) async throws -> NoticeScan {
+        let unread = ids.filter(Self.isSafePathComponent)
+        guard !unread.isEmpty else { return NoticeScan() }
         count(unread.count, "notices")
-        let notices = try await readNotices(ids: unread, lookingUpOriginals: true)
-        var found = 0, read = 1
-        let failed = unread.count - notices.count
+        let notices = try await readNotices(ids: unread, lookingUpOriginals: true, matcher: matcher)
+        var scan = NoticeScan(failed: unread.count - notices.count, read: notices.count)
         for id in unread {
             guard let notice = notices[id] else { continue }
-            read += 1
             let failures = notice.notice.failures(snippet: notice.snippet)
-            // Not a failure: nothing to find in it, ever.
-            guard !failures.isEmpty else {
-                markSeen(id)
-                continue
-            }
-
-            // The exact send, by the Message-ID the notice quoted. Our sends go
-            // to one person each, so any failure in it is theirs.
-            if let original = notice.originalGmailID,
-               let contactID = contactByGmailID[original],
-               let address = emailByContact[contactID]?.lowercased() {
-                markSeen(id)
-                let failure = failures.first { $0.address == address } ?? failures[0]
-                if record(Bounce(contactID: contactID, address: address, at: notice.at, snippet: notice.snippet,
-                                 status: failure.status, diagnostic: failure.diagnostic)) {
-                    found += 1
-                }
-                continue
-            }
-
-            for failure in failures {
-                for contactID in contactsByAddress[failure.address] ?? [] {
-                    // Mailed before the notice came (a few minutes' slack for clocks).
-                    let mailedBefore = sentAtByContact[contactID]?.contains { $0 <= notice.at.addingTimeInterval(5 * 60) } ?? false
-                    guard mailedBefore else { continue }
-                    markSeen(id)
-                    if record(Bounce(contactID: contactID, address: failure.address, at: notice.at, snippet: notice.snippet,
-                                     status: failure.status, diagnostic: failure.diagnostic)) {
-                        found += 1
-                    }
-                }
-            }
+            let matches = matcher.matches(failures, originalMessage: notice.originalGmailID,
+                                          threadID: notice.threadID, at: notice.at)
+            // Seen once it's settled: nothing failed, or it's pinned on a mail.
             // A failure that matches no send this phone knows of yet is left
             // unseen: a send learnt of later (from another device) can still
             // claim it when a search reaches back to it.
+            if failures.isEmpty || !matches.isEmpty { markSeen(id) }
+            for match in matches where record(Bounce(contactID: match.contactID, address: match.address, at: notice.at,
+                                                     snippet: notice.snippet, status: match.failure.status,
+                                                     diagnostic: match.failure.diagnostic)) {
+                scan.found += 1
+            }
         }
-        return NoticeScan(found: found, failed: failed, read: read, more: list.more)
+        return scan
     }
 
     // MARK: - Pass 4: "no longer in service"
@@ -1486,7 +1598,9 @@ final class ReplySync {
     /// - Parameter lookingUpOriginals: also find each notice's original mail in
     ///   Gmail by the `Message-ID` it quotes — one small search per notice that
     ///   fails someone.
-    private func readNotices(ids: [String], lookingUpOriginals: Bool) async throws -> [String: ReadNotice] {
+    ///   Not for one in the thread of a mail `matcher` knows, which names it.
+    private func readNotices(ids: [String], lookingUpOriginals: Bool,
+                             matcher: BounceMatcher? = nil) async throws -> [String: ReadNotice] {
         guard let reader else { throw GmailAuthError.notConnected }
         var result: [String: ReadNotice] = [:]
         for chunk in stride(from: 0, to: ids.count, by: Self.concurrency).map({
@@ -1497,7 +1611,8 @@ final class ReplySync {
                 for id in chunk {
                     group.addTask {
                         do {
-                            return try await Self.readNotice(id: id, lookingUpOriginal: lookingUpOriginals, reader: reader)
+                            return try await Self.readNotice(id: id, lookingUpOriginal: lookingUpOriginals, matcher: matcher,
+                                                                 reader: reader)
                         } catch let error as GmailAuthError where error.endsRun {
                             throw error
                         } catch {
@@ -1566,30 +1681,32 @@ final class ReplySync {
     /// One notice, whole: `format=raw` is the only form that keeps the report
     /// and the quoted headers intact. Notices are small — a few kilobytes of
     /// prose and headers, plus the text of the mail that bounced.
-    nonisolated private static func readNotice(id: String, lookingUpOriginal: Bool,
+    nonisolated private static func readNotice(id: String, lookingUpOriginal: Bool, matcher: BounceMatcher? = nil,
                                                reader: (String, [URLQueryItem]) async throws -> Data) async throws -> ReadNotice? {
         struct Raw: Decodable {
             let id: String
+            let threadId: String?
             let snippet: String?
             let internalDate: String?
             let raw: String?
         }
         let message = try JSONDecoder().decode(Raw.self, from: try await reader("messages/\(id)", [
             URLQueryItem(name: "format", value: "raw"),
-            URLQueryItem(name: "fields", value: "id,snippet,internalDate,raw")
+            URLQueryItem(name: "fields", value: "id,threadId,snippet,internalDate,raw")
         ]))
         guard let raw = message.raw, let notice = BounceParsing.parseNotice(base64URL: raw) else { return nil }
         let at = Self.gmailDate(message.internalDate)
         let snippet = message.snippet?.htmlUnescaped
 
         var original: String?
-        if lookingUpOriginal, let messageID = notice.originalMessageID,
+        if lookingUpOriginal, matcher?.knowsThread(message.threadId) != true, let messageID = notice.originalMessageID,
            !notice.failures(snippet: snippet).isEmpty {
             // Not being able to look it up only loses the exact match; the
             // address match still runs.
             original = try? await findMessage(rfc822ID: messageID, reader: reader)
         }
-        return ReadNotice(id: message.id, at: at, snippet: snippet, notice: notice, originalGmailID: original)
+        return ReadNotice(id: message.id, at: at, snippet: snippet, notice: notice, originalGmailID: original,
+                          threadID: message.threadId)
     }
 
     /// Gmail's id for the mail with this `Message-ID`, if it's in the mailbox.

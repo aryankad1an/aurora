@@ -14,6 +14,37 @@ struct BounceParsingTests {
         if condition { passed += 1 } else { failures += 1; print("  ✗ \(name)") }
     }
 
+    /// Which mail a notice is about.
+    static func checkMatching() {
+        let day: TimeInterval = 86400
+        let came = Date(timeIntervalSince1970: 1_790_000_000)
+        func failure(_ address: String) -> BounceFailure { BounceFailure(address: address, status: "5.1.1", diagnostic: nil) }
+        let matcher = BounceMatcher([
+            .init(contactID: "jane", address: "Jane@acme.com", sentAt: came - day, messageID: "m1", threadID: "t1"),
+            .init(contactID: "bob", address: "bob@acme.com", sentAt: came - day, messageID: "m2", threadID: "t2"),
+            .init(contactID: "late", address: "late@acme.com", sentAt: came + day, messageID: "m3", threadID: "t3"),
+            .init(contactID: "twin", address: "bob@acme.com", sentAt: came - 2 * day, messageID: nil, threadID: nil)
+        ])
+        func who(_ addresses: [String], message: String? = nil, thread: String? = nil) -> [String] {
+            matcher.matches(addresses.map(failure), originalMessage: message, threadID: thread, at: came).map(\.contactID)
+        }
+        check(who(["other@acme.com"], message: "m1") == ["jane"], "the quoted Message-ID names the mail, whatever address failed")
+        check(who(["bob@acme.com"], thread: "t1") == ["jane"], "the thread names it before the address does")
+        check(who(["bob@acme.com"], message: "m2", thread: "t1") == ["bob"], "the Message-ID comes before the thread")
+        check(who(["jane@acme.com"]) == ["jane"], "the address, in any case")
+        check(who(["bob@acme.com"]) == ["bob", "twin"], "everyone at a shared address")
+        check(who(["late@acme.com"]).isEmpty, "not someone mailed only after it came")
+        check(who(["nobody@acme.com"], message: "m9", thread: "t9").isEmpty, "no one, when it matches nothing")
+        check(who([], message: "m1").isEmpty, "no failure, no bounce")
+        check(matcher.knowsThread("t1") && !matcher.knowsThread("t9") && !matcher.knowsThread(nil), "known threads")
+
+        let queries = BounceParsing.addressQueries((0..<31).map { "p\($0)@acme.com" })
+        check(queries.count == 3, "addresses searched for fifteen at a time")
+        check(queries.joined().contains("\"p0@acme.com\"") && queries.joined().contains("\"p30@acme.com\""), "every address is in a search")
+        check(queries.allSatisfy { $0.contains("-from:me") }, "never your own mail")
+        check(BounceParsing.addressQueries([]).isEmpty, "no addresses, no searches")
+    }
+
     static func main() {
         // Senders
         check(BounceParsing.isBounceSender("Mail Delivery Subsystem <mailer-daemon@googlemail.com>"), "Gmail daemon is a bounce sender")
@@ -197,6 +228,7 @@ struct BounceParsingTests {
         check(BounceParsing.matchDeadAddressNotice(sender: "noreply@acme.com", text: "has left the company", threadID: nil, at: now, mailed: twoAtAcme) == nil,
               "by domain, two people mailed recently: can't tell, no match")
 
+        checkMatching()
         print("Bounce parsing: \(passed) passed, \(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }

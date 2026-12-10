@@ -415,6 +415,16 @@ final class JobStore {
         return named
     }
 
+    /// Check every recent mail for a bounce (`ReplySync.checkBounces`).
+    func checkBounces(using sync: ReplySync) async {
+        await sync.checkBounces {
+            // Older sends' addresses come from the feed.
+            await activityTask?.value
+            return ReplySync.Inputs(sends: sends, emailByContact: emailByContact,
+                                    excludingContactIDs: Set(knownCompanies.flatMap(\.invalidContacts).map(\.id)))
+        }
+    }
+
     /// Look for one sent mail's bounce now (`ReplySync.checkBounce`).
     func checkBounce(sendID: String, using sync: ReplySync) async -> ReplySync.BounceCheck {
         guard let send = sends.first(where: { $0.id == sendID }),

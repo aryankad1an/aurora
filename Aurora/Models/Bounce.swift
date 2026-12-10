@@ -34,6 +34,17 @@ struct BounceLog: Codable {
     /// The `BounceParsing.version` that read the notices in `seenMessageIDs`.
     /// Nil for logs saved before it was kept.
     var parserVersion: Int?
+    /// The last check for bounces, for the Bounced lane to say.
+    var lastCheck: BounceCheckRecord?
+}
+
+/// One check of the mailbox for bounces: when it ended, how many mails it
+/// covered, how many newly bounced, and what it couldn't do, if anything.
+struct BounceCheckRecord: Codable, Equatable {
+    var at: Date
+    var mails: Int
+    var found: Int
+    var issue: String?
 }
 
 /// A bounce worth showing: the contact still exists, is still marked valid,

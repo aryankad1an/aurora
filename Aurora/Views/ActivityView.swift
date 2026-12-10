@@ -9,7 +9,8 @@ import SwiftUI
 ///   Activity open this lane);
 /// - **Sent** — every mail sent, grouped by day, with the start of any reply.
 ///   A button beside the lanes cuts it down to the ones answered;
-/// - **Bounced** — mail that came back, to fix or rule out.
+/// - **Bounced** — mail that came back, to fix or rule out, under the check
+///   that looks for it.
 ///
 /// Search narrows every lane; a strip above says how a check of Gmail for
 /// replies is going while one runs. Any sent mail can be checked for a
@@ -199,6 +200,18 @@ struct ActivityView: View {
                 ReplySyncBar(sync: replySync, onOpenHistory: { showsCheckHistory = true })
                     .padding(.horizontal, 4)
                     .plainRow(top: 6, bottom: 6)
+            }
+
+            // Always in Bounced; in the other lanes, while one runs.
+            if shown == .bounced || replySync.isCheckingBounces {
+                BounceCheckBar(sync: replySync) {
+                    Task {
+                        await jobStore.checkBounces(using: replySync)
+                        if replySync.lastBounceCheck?.found ?? 0 > 0 { Haptics.thud() }
+                    }
+                }
+                .padding(.horizontal, 4)
+                .plainRow(top: 8, bottom: 12)
             }
 
             switch shown {
