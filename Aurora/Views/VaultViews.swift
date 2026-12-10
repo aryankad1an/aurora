@@ -10,7 +10,7 @@ struct VaultGateView: View {
         Group {
             switch vaults.phase {
             case .signedOut, .checking, .ready:
-                SplashView(progress: 0)
+                Wordmark()
             case .setUp(let existing):
                 VaultSetupView(existing: existing)
             case .unlock(let vault):
@@ -59,9 +59,9 @@ private struct VaultSetupView: View {
             PaperForm {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        IconTile(systemImage: "lock.shield", tint: .clay)
+                        HaloMark(symbol: "lock.shield", tint: .clay)
                         Text(existing == nil
-                             ? "Your contacts are encrypted on this phone before they're stored. Only you, and people you give your private key to, can read them."
+                             ? "Your contacts are encrypted. Only you, and people you give your private key to, can read them."
                              : "The contacts already on file are yours. Choose a private key to encrypt them — only you, and people you give it to, will be able to read them.")
                             .font(.subheadline)
                             .foregroundStyle(.inkMuted)
@@ -83,7 +83,7 @@ private struct VaultSetupView: View {
                 } header: {
                     Text("Your Code")
                 } footer: {
-                    Text(codeProblem ?? "Public. Others type it, with your private key, to import your contacts. You can change it in Settings.")
+                    Text(codeProblem ?? "Public. Others use it, with your private key, to import your contacts.")
                 }
 
                 Section {
@@ -94,7 +94,7 @@ private struct VaultSetupView: View {
                 } header: {
                     Text("Private Key")
                 } footer: {
-                    Text(keyProblem ?? "Opens your contacts. Give it only to people you share them with. Aurora can't recover it for you.")
+                    Text(keyProblem ?? "Aurora can't recover it for you.")
                 }
 
                 Section {
@@ -113,23 +113,11 @@ private struct VaultSetupView: View {
                         Label("Import Someone's Contacts", systemImage: "person.2.badge.key")
                     }
                 } header: {
-                    Text("Import (Optional)")
-                } footer: {
-                    Text("Have a code and private key from someone? Their contacts appear beside yours. You can mail them and mark them invalid, but only they can edit or share them.")
+                    Text("Import")
                 }
 
                 Section {
-                    Button { save() } label: {
-                        HStack {
-                            Spacer()
-                            if isSaving {
-                                ProgressView().tint(.white)
-                            } else {
-                                Text("Continue").fontWeight(.semibold)
-                            }
-                            Spacer()
-                        }
-                    }
+                    FormButton(title: "Continue", isBusy: isSaving) { save() }
                     .disabled(!canSave)
                 } footer: {
                     Button("Sign Out") { gmail.disconnect() }
@@ -214,8 +202,8 @@ private struct VaultUnlockView: View {
             PaperForm {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        IconTile(systemImage: "key.horizontal", tint: .clay)
-                        Text("Your contacts and mail history are encrypted. Unlock them on this phone with your recovery phrase.")
+                        HaloMark(symbol: "key.horizontal", tint: .clay)
+                        Text("Your contacts and mail are encrypted. Unlock them on this phone.")
                             .font(.subheadline)
                             .foregroundStyle(.inkMuted)
                     }
@@ -254,17 +242,7 @@ private struct VaultUnlockView: View {
                 }
 
                 Section {
-                    Button { unlockTapped() } label: {
-                        HStack {
-                            Spacer()
-                            if isUnlocking {
-                                ProgressView().tint(.white)
-                            } else {
-                                Text("Unlock").fontWeight(.semibold)
-                            }
-                            Spacer()
-                        }
-                    }
+                    FormButton(title: "Unlock", isBusy: isUnlocking) { unlockTapped() }
                     .disabled(isUnlocking || (method == .phrase ? RecoveryPhrase.normalized(phrase) == nil : privateKey.isEmpty))
                 } footer: {
                     Button("Sign Out") { gmail.disconnect() }
@@ -277,7 +255,7 @@ private struct VaultUnlockView: View {
             .navigationTitle("Unlock")
             .navigationBarTitleDisplayMode(.inline)
             .confirmAlert("Unlock with your private key?",
-                          message: "If a phone of yours still has your keys, this one picks them up and nothing is lost. Otherwise your sent mails' text, templates and imports from before can't be read again, and you'll get a new recovery phrase.",
+                          message: "Unless another phone of yours still has your keys, your old sent mails' text, templates and imports can't be read again, and you'll get a new recovery phrase.",
                           confirmLabel: "Unlock", role: .destructive,
                           isPresented: $confirmingKeyOnly) { unlock() }
             .messageAlert("Couldn't unlock", message: errorMessage) { errorMessage = nil }
@@ -331,8 +309,8 @@ struct RecoveryPhraseView: View {
             PaperForm {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        IconTile(systemImage: "text.badge.checkmark", tint: .kraft)
-                        Text("If this phone is lost and iCloud Keychain doesn't bring your keys back, this phrase is the only way to read your mail history, templates and imports again. Write it down or keep it in a password manager.")
+                        HaloMark(symbol: "text.badge.checkmark", tint: .kraft)
+                        Text("If you lose this phone, this phrase may be the only way to read your mail history, templates and imports again. Keep it somewhere safe.")
                             .font(.subheadline)
                             .foregroundStyle(.inkMuted)
                     }
@@ -349,6 +327,7 @@ struct RecoveryPhraseView: View {
                         .frame(maxWidth: .infinity)
                         .multilineTextAlignment(.center)
                         .padding(.vertical, 10)
+                        .listRowSeparator(.hidden)
                     Button {
                         Haptics.tap()
                         // Kept off other devices, and gone after a few minutes.
@@ -367,15 +346,12 @@ struct RecoveryPhraseView: View {
 
                 Section {
                     Toggle("I've saved my recovery phrase", isOn: $hasSaved)
-                    Button {
+                }
+
+                Section {
+                    FormButton(title: continueTitle) {
                         Haptics.press()
                         onContinue()
-                    } label: {
-                        HStack {
-                            Spacer()
-                            Text(continueTitle).fontWeight(.semibold)
-                            Spacer()
-                        }
                     }
                     .disabled(!hasSaved)
                 }
@@ -399,7 +375,7 @@ private struct VaultWorkingView: View {
     var body: some View {
         VStack(spacing: 18) {
             Spacer()
-            IconTile(systemImage: "lock.rotation", tint: .clay, size: 64)
+            HaloMark(symbol: "lock.rotation", tint: .clay, size: 64)
             Text(label)
                 .displayFont(20)
                 .foregroundStyle(.ink)
@@ -417,7 +393,7 @@ private struct VaultWorkingView: View {
                     .foregroundStyle(.inkMuted)
             }
             Spacer()
-            Text("Keep Aurora open. If it's closed, it carries on from here next time.")
+            Text("Keep Aurora open.")
                 .font(.footnote)
                 .foregroundStyle(.inkFaint)
                 .multilineTextAlignment(.center)
@@ -439,8 +415,7 @@ private struct VaultFailedView: View {
     var body: some View {
         VStack(spacing: 16) {
             Spacer()
-            InlineEmptyState(title: "Couldn't open your contacts", systemImage: "exclamationmark.lock",
-                             message: message, tint: .statusInvalid, actionTitle: "Try Again") {
+            InlineEmptyState(title: "Couldn't open your contacts", message: message, actionTitle: "Try Again") {
                 Task { await vaults.retry() }
             }
             Spacer()
@@ -538,7 +513,7 @@ struct ImportRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            IconTile(systemImage: isCurrent ? "person.2.fill" : "lock.slash", tint: isCurrent ? .olive : .statusInvalid,
+            HaloMark(symbol: isCurrent ? "person.2.fill" : "lock.slash", tint: isCurrent ? .olive : .statusInvalid,
                      size: 36)
             VStack(alignment: .leading, spacing: 2) {
                 Text(code)
@@ -596,7 +571,7 @@ struct SharingSettingsView: View {
             RecoveryPhraseView(phrase: shown.phrase, continueTitle: "Done") { newPhrase = nil }
         }
         .confirmAlert("Stop importing \(removing?.code ?? "")?",
-                      message: "Its contacts leave your lists. Your sent mails to them stay in your history. You'll need the code and private key to import it again.",
+                      message: "Its contacts leave your lists. Sent mail stays in your history.",
                       confirmLabel: "Remove", role: .destructive,
                       isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             guard let item = removing else { return }
@@ -664,7 +639,7 @@ struct SharingSettingsView: View {
         } header: {
             Text("Your Code")
         } footer: {
-            Text("Share your code and your private key to let someone import your contacts. They can mail them, but only you can edit or share them. Contacts you imported aren't shared on.")
+            Text("With your private key, lets someone import your contacts.")
         }
     }
 
@@ -697,7 +672,7 @@ struct SharingSettingsView: View {
         } header: {
             Text("Keys")
         } footer: {
-            Text("Changing your private key cuts off everyone who imported your code until you give them the new one. Forgot it? Change it with your recovery phrase instead.")
+            Text("Changing your private key cuts off everyone who imported your code until they have the new one.")
         }
     }
 
@@ -731,9 +706,9 @@ struct SharingSettingsView: View {
         } header: {
             Text("Imported")
         } footer: {
-            Text(vaults.imports.isEmpty
-                 ? "Import someone's contacts with their code and private key."
-                 : "Imported contacts can be mailed and marked invalid. Only their owner can edit, delete or share them.")
+            if !vaults.imports.isEmpty {
+                Text("Only their owner can edit, delete or share them.")
+            }
         }
     }
 }

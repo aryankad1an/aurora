@@ -1,14 +1,10 @@
 import SwiftUI
 
-/// The mail queue's presence in the UI: a compact strip that rides above the tab
-/// bar whenever the queue has something to say — mail going out, a run's
+/// The mail queue's presence in the UI: a glass shelf above the tab bar
+/// whenever the queue has something to say: mail going out, a run's
 /// result, a batch paused or due, the next one scheduled. Tapping it opens the
-/// queue — that's all a tap on it does; nothing on it clears anything.
-///
-/// It lives in the tab bar's accessory slot — the same shelf a music app uses for
-/// its mini player — because that's the one place in iOS that means "something of
-/// yours is still running" without covering the screen you're using. Sending is
-/// no longer something you wait on, so it shouldn't own a screen.
+/// queue; nothing on it clears anything. Sending isn't something to wait on,
+/// so it doesn't own a screen.
 struct SendQueueBar: View {
     @Environment(MailQueue.self) private var queue
     let onOpen: () -> Void
@@ -131,13 +127,7 @@ struct SendQueueBar: View {
     private var title: String {
         switch mode {
         case .sending:
-            if queue.cooldown != nil { return "Waiting on Gmail" }
-            if queue.isStopping { return "Pausing…" }
-            switch queue.step {
-            case .checkingBounces, .awaitingBounces: return "Checking for bounces"
-            case .checkingSent: return "Checking Sent mail"
-            default: return "Sending mail"
-            }
+            return queue.headline
         case .result(let outcome):
             if outcome.isPaused { return "\(outcome.sent) sent · paused" }
             if outcome.failed.isEmpty {
@@ -169,16 +159,12 @@ struct SendQueueBar: View {
             switch queue.step {
             case .checkingBounces, .awaitingBounces:
                 // The title says what's happening; this, where the batch is.
-                return done == total ? "All \(total) sent · anything bounced shows in Activity"
-                    : "\(done) of \(total) sent · the rest go after this"
+                return queue.running?.status(in: .finished) ?? "\(done) of \(total) sent"
             case .checkingSent(let name, _):
                 return "\(done) of \(total) · \(name) may already have it, so it's checked first"
-            case let step?:
-                return "\(done) of \(total) · \(step.summary)"
-            case nil:
-                break
+            case .sending, .pacing, nil:
+                return "\(done) of \(total) · \(queue.running?.liveCompany ?? "")"
             }
-            return "\(queue.completed) of \(queue.total) · \(queue.running?.liveCompany ?? "")"
         case .result(let outcome):
             if let reason = outcome.stoppedBecause { return reason }
             if outcome.isPaused { return queue.isHeld ? "Nothing sends until you resume" : "Tap to open it in Activity and resume" }
@@ -211,22 +197,11 @@ struct SendQueueBar: View {
     private var trailingControl: some View {
         switch mode {
         case .sending:
-            Button {
-                // Stopping a run mid-flight is the destructive control here.
-                Haptics.thud()
-                queue.pauseQueue()
-            } label: {
-                Text("Pause")
-                    .font(.caption.weight(.semibold))
-            }
-            // Bordered, not glass: the shelf is already glass, and glass on glass
+            // Flat, not glass: the shelf is already glass, and glass on glass
             // is two panes rendering (and trailing each other) at once.
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .controlSize(.small)
-            .disabled(queue.isStopping)
+            QueueTransport(size: 32)
         case .result(let outcome) where outcome.isPaused && queue.isLineStopped:
-            resumeButton
+            QueueTransport(size: 32)
         case .result, .scheduled:
             // Says what a tap does: opens the queue.
             Image(systemName: "chevron.right")
@@ -244,23 +219,9 @@ struct SendQueueBar: View {
             .buttonBorderShape(.capsule)
             .controlSize(.small)
         case .paused:
-            resumeButton
+            QueueTransport(size: 32)
         case .idle:
             EmptyView()
         }
-    }
-
-    /// Plays the whole queue, from the first batch in line.
-    private var resumeButton: some View {
-        Button {
-            Haptics.press()
-            queue.playQueue()
-        } label: {
-            Text("Resume")
-                .font(.caption.weight(.semibold))
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .controlSize(.small)
     }
 }

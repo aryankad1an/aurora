@@ -1,27 +1,477 @@
 import SwiftUI
 
-/// A contact's details: contact fields (read-only until you tap the pencil,
-/// then saved upstream to the shared database) plus this user's send history —
-/// tapping a history entry opens that sent mail.
+/// A person's page: who they are, how to reach them, and everything that has
+/// passed between you, newest first.
 ///
-/// This is also where a contact is ruled in or out. Marking invalid lives beside
-/// the address rather than only in the list, because the two things you want to
-/// do about a bounced mail — fix the address, or give up on it — belong on the
-/// same screen.
+/// This is also where someone is ruled in or out: a bounced address asks to be
+/// fixed or given up on before anything else.
 struct ContactDetailView: View {
-    let contact: Contact
+    let contactID: Contact.ID
     let company: String
-    /// Write to this person. The presenter closes this sheet and opens the
-    /// compose sheet in its place — two can't be up at once.
-    var onCompose: (() -> Void)? = nil
-    let onSetValidity: (Bool) -> Void
-    let onSave: (Contact) -> Void
+    /// Go to their company. Nil where that's the page behind this one.
+    var onOpenCompany: (() -> Void)?
+    /// As they were when the page opened, for someone the store doesn't hold.
+    private let opened: Contact
 
     @Environment(JobStore.self) private var jobStore
     @Environment(ReplySync.self) private var replySync
+    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
 
-    @State private var isEditing = false
+    /// Every mail to them, once loaded.
+    @State private var history: [MailSend]?
+    @State private var shownMail: ShownMail?
+    @State private var composing: Contact?
+    @State private var editing: Contact?
+    /// The rule-in/rule-out tap, held until it's confirmed.
+    @State private var pendingValidity: ValidityChange?
+    @State private var confirmingDelete = false
+    /// The line just copied, ticked for a moment.
+    @State private var copied: String?
+    /// Once their name has scrolled away, the bar says it.
+    @State private var isNameGone = false
+    /// Set once the page is up, which brings its parts in.
+    @State private var hasArrived = false
+
+    init(contact: Contact, company: String, onOpenCompany: (() -> Void)? = nil) {
+        contactID = contact.id
+        opened = contact
+        self.company = company
+        self.onOpenCompany = onOpenCompany
+    }
+
+    private struct ShownMail: Identifiable {
+        let contact: Contact
+        let sendID: String?
+        let id = UUID()
+    }
+
+    private var person: Contact { jobStore.contact(id: contactID) ?? opened }
+
+    private func bounce(of person: Contact) -> Bounce? {
+        guard person.isValid, replySync.bounces[person.id] != nil else { return nil }
+        return jobStore.bouncedContacts(from: replySync).first { $0.contact.id == person.id }?.bounce
+    }
+
+    var body: some View {
+        let person = person
+        let bounce = bounce(of: person)
+        ScrollView {
+            VStack(spacing: 34) {
+                face(person, bounced: bounce != nil)
+                    .modifier(Rise(order: 0, hasArrived: hasArrived))
+                actions(person)
+                    .modifier(Rise(order: 1, hasArrived: hasArrived))
+                if let bounce {
+                    bounceNotice(bounce, person)
+                } else if !person.isValid {
+                    invalidNotice(person)
+                }
+                details(person)
+                    .modifier(Rise(order: 2, hasArrived: hasArrived))
+                timeline(person)
+                    .modifier(Rise(order: 3, hasArrived: hasArrived))
+            }
+            .padding(.horizontal, Theme.Space.gutter)
+            .padding(.top, 28)
+            .padding(.bottom, 32)
+            .animation(Theme.Motion.snappy, value: person.isValid)
+            .animation(Theme.Motion.snappy, value: bounce == nil)
+        }
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .paperBottomEdge()
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 190 } action: { _, gone in
+            isNameGone = gone
+        }
+        .paperScreen()
+        .pageTitle(isNameGone ? person.displayName : "")
+        .topBarActions(
+            person.isOwned ? TopBarPrimary(title: "Edit", systemImage: "pencil") { editing = person } : nil
+        ) {
+            menu(person)
+        }
+        .task {
+            hasArrived = true
+            await loadHistory()
+        }
+        .sheet(item: $shownMail) { mail in
+            MailSummaryView(contact: mail.contact, company: company, sendID: mail.sendID)
+        }
+        .sheet(item: $composing) { contact in
+            SendMailView(title: company, recipients: [(contact, company)])
+        }
+        .sheet(item: $editing) { contact in
+            ContactEditView(contact: contact) { updated in
+                Task { await jobStore.updateContact(updated) }
+            }
+        }
+        .validityAlert($pendingValidity) { change in
+            Task {
+                if change.isValid {
+                    await jobStore.setValidity(change.ids, isValid: true)
+                } else {
+                    // Clears any bounce they had, too.
+                    await jobStore.markBouncedInvalid(change.ids, sync: replySync)
+                }
+            }
+        }
+        .uniformDeleteAlert(title: "Delete “\(person.displayName)”?",
+                            message: "Gone for good, for everyone you've shared them with.",
+                            isPresented: $confirmingDelete) {
+            dismiss()
+            Task { await jobStore.deleteContact(person) }
+        }
+    }
+
+    // MARK: - Who
+
+    private func face(_ person: Contact, bounced: Bool) -> some View {
+        VStack(spacing: 18) {
+            HaloMark(text: person.displayName, size: 104)
+                .saturation(person.isValid ? 1 : 0)
+                .opacity(person.isValid ? 1 : 0.5)
+            VStack(spacing: 5) {
+                Text(person.displayName)
+                    .displayFont(32)
+                    .foregroundStyle(.ink)
+                    .accessibilityAddTraits(.isHeader)
+                let role = [person.position, company].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !role.isEmpty {
+                    Text(role)
+                        .font(.subheadline)
+                        .foregroundStyle(.inkMuted)
+                }
+                if let status = status(of: person, bounced: bounced) {
+                    StatusTag(status: status).padding(.top, 5)
+                }
+            }
+            .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func status(of person: Contact, bounced: Bool) -> PlainStatus? {
+        if !person.isValid { return .invalid }
+        if bounced { return .bounced }
+        if person.hasReplied { return .replied }
+        if person.isSent { return .sent }
+        return person.isMailable ? nil : .noAddress
+    }
+
+    private func actions(_ person: Contact) -> some View {
+        HStack(alignment: .top, spacing: 4) {
+            action("Mail", "paperplane.fill", tint: .clay, isEnabled: person.isMailable) {
+                Haptics.press()
+                composing = person
+            }
+            action("Copy", copied == person.email ? "checkmark" : "doc.on.doc", isEnabled: !person.email.isEmpty) {
+                copy(person.email)
+            }
+            if let url = person.linkedInURL {
+                action("LinkedIn", "link") { openURL(url) }
+            }
+            if let onOpenCompany {
+                action("Company", "building.2") {
+                    Haptics.tap()
+                    onOpenCompany()
+                }
+            }
+        }
+    }
+
+    private func action(_ title: String, _ systemImage: String, tint: Color = .ink, isEnabled: Bool = true,
+                        perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            VStack(spacing: 8) {
+                GlassBead(systemImage: systemImage, tint: isEnabled ? tint : .inkFaint, size: 54)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(isEnabled ? Color.inkMuted : Color.inkFaint)
+                    .lineLimit(1)
+            }
+            .frame(minWidth: 80)
+            .contentShape(.rect)
+        }
+        .buttonStyle(BouncyPress(scale: 0.92))
+        .disabled(!isEnabled)
+    }
+
+    private func copy(_ text: String) {
+        UIPasteboard.general.string = text
+        Haptics.success()
+        withAnimation(Theme.Motion.pop) { copied = text }
+        Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            withAnimation(Theme.Motion.pop) { if copied == text { copied = nil } }
+        }
+    }
+
+    // MARK: - What's wrong
+
+    private func bounceNotice(_ bounce: Bounce, _ person: Contact) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(bounce.reason.label, systemImage: "arrow.uturn.backward.circle.fill")
+                    .font(.headline)
+                    .foregroundStyle(.statusInvalid)
+                Text(bounce.at.formatted(date: .abbreviated, time: .shortened))
+                    .font(.footnote)
+                    .foregroundStyle(.inkFaint)
+                if let message = bounce.serverMessage, !message.isEmpty {
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(.inkMuted)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
+                }
+            }
+            WrappingHStack(spacing: 8, lineSpacing: 8) {
+                if person.isOwned {
+                    pill("Fix Address", tint: .ink) { editing = person }
+                }
+                pill("Mark Invalid", tint: .statusInvalid) {
+                    pendingValidity = ValidityChange([person], isValid: false)
+                }
+                pill("Not a Bounce", tint: .ink) {
+                    Haptics.tap(0.5)
+                    withAnimation(Theme.Motion.snappy) { replySync.dismissBounce(person.id) }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .panel(accent: .statusInvalid, radius: Theme.Radius.hero)
+    }
+
+    private func invalidNotice(_ person: Contact) -> some View {
+        HStack(spacing: 12) {
+            Label("Marked invalid", systemImage: "nosign")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.inkMuted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            pill("Mark Valid", tint: .statusDone) {
+                pendingValidity = ValidityChange([person], isValid: true)
+            }
+        }
+        .padding(.leading, 16)
+        .padding([.vertical, .trailing], 10)
+        .panel(radius: Theme.Radius.hero)
+    }
+
+    private func pill(_ title: String, tint: Color, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+                .background(Color.ink.opacity(0.09), in: .capsule)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(BouncyPress(scale: 0.95))
+    }
+
+    // MARK: - On file
+
+    private func details(_ person: Contact) -> some View {
+        VStack(spacing: 0) {
+            if person.email.isEmpty {
+                line("envelope", "No address yet", isMissing: true,
+                     perform: person.isOwned ? { editing = person } : nil)
+            } else {
+                line("envelope", person.email, isTicked: copied == person.email) { copy(person.email) }
+            }
+            if let phone = person.phone, !phone.isEmpty {
+                line("phone", phone, isTicked: copied == phone) { copy(phone) }
+            }
+            if let location = person.location, !location.isEmpty {
+                line("mappin.and.ellipse", location)
+            }
+            line("hand.wave", person.isNameDetected ? "Hi \(person.greeting)," : "Hi,",
+                 isMissing: !person.isNameDetected,
+                 perform: person.isOwned ? { editing = person } : nil)
+        }
+    }
+
+    private func line(_ systemImage: String, _ text: String, isMissing: Bool = false, isTicked: Bool = false,
+                      perform: (() -> Void)? = nil) -> some View {
+        Button { perform?() } label: {
+            HStack(spacing: 14) {
+                Image(systemName: isTicked ? "checkmark" : systemImage)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(isTicked ? Color.statusDone : Color.inkFaint)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 36)
+                Text(text)
+                    .font(.callout)
+                    .foregroundStyle(isMissing ? Color.inkFaint : Color.ink)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: 46)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(perform != nil)
+    }
+
+    // MARK: - What's passed between you
+
+    private struct Moment: Identifiable {
+        let id: String
+        let isReply: Bool
+        let date: Date?
+        let title: String
+        let text: String?
+        let mail: ShownMail
+    }
+
+    /// Each mail, and each answer, newest first. Until the history is in, the
+    /// latest one the app already holds.
+    private func moments(_ person: Contact) -> [Moment] {
+        var moments: [Moment] = []
+        func add(_ contact: Contact, sendID: String?) {
+            let mail = ShownMail(contact: contact, sendID: sendID)
+            let key = sendID ?? "latest"
+            if contact.hasReplied {
+                moments.append(Moment(id: key + "-reply", isReply: true, date: contact.repliedAt,
+                                      title: "Replied", text: contact.replyPreview, mail: mail))
+            }
+            let subject = contact.sentSubject.flatMap { $0.isEmpty ? nil : $0 }
+            moments.append(Moment(id: key, isReply: false, date: contact.sentAt,
+                                  title: "Sent", text: subject, mail: mail))
+        }
+        if let history {
+            for send in history { add(carrying(send, person), sendID: send.id) }
+        } else if person.isSent {
+            add(person, sendID: nil)
+        }
+        return moments.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
+    @ViewBuilder
+    private func timeline(_ person: Contact) -> some View {
+        let moments = moments(person)
+        if !moments.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(moments) { moment in
+                    row(moment, isFirst: moment.id == moments.first?.id, isLast: moment.id == moments.last?.id)
+                }
+            }
+            .transition(.opacity)
+        }
+    }
+
+    /// One mail or answer, strung on the line that runs down through them.
+    private func row(_ moment: Moment, isFirst: Bool, isLast: Bool) -> some View {
+        let tint: Color = moment.isReply ? .statusDone : .inkFaint
+        return Button {
+            Haptics.tap()
+            shownMail = moment.mail
+        } label: {
+            HStack(alignment: .top, spacing: 14) {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 9, height: 9)
+                    .background { Circle().fill(tint).blur(radius: 6).opacity(moment.isReply ? 1 : 0) }
+                    .frame(width: 36, height: 22)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(moment.title)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(moment.isReply ? Color.statusDone : Color.ink)
+                        Spacer(minLength: 8)
+                        Text(moment.date?.activityLabel ?? "")
+                            .font(.caption)
+                            .foregroundStyle(.inkFaint)
+                    }
+                    if let text = moment.text {
+                        Text(text)
+                            .font(.subheadline)
+                            .foregroundStyle(.inkMuted)
+                            .lineLimit(moment.isReply ? 3 : 1)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+            }
+            .padding(.vertical, 12)
+            .background(alignment: .topLeading) {
+                VStack(spacing: 0) {
+                    Rectangle().fill(isFirst ? Color.clear : Color.hairline).frame(height: 23)
+                    Rectangle().fill(isLast ? Color.clear : Color.hairline)
+                }
+                .frame(width: 1)
+                .padding(.leading, 17.5)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Opens the mail")
+    }
+
+    /// This person carrying one mail of theirs, as the mail's own sheet wants it.
+    private func carrying(_ send: MailSend, _ person: Contact) -> Contact {
+        var contact = person
+        contact.sentAt = send.sentAt
+        contact.sentSubject = send.subject
+        contact.sentBody = send.body
+        contact.repliedAt = send.repliedAt
+        contact.replyFrom = send.replyFrom
+        contact.replySnippet = send.replySnippet
+        return contact
+    }
+
+    private func loadHistory() async {
+        guard let email = jobStore.userEmail else { return }
+        guard let sends = try? await SupabaseAPI.fetchSendHistory(userEmail: email, contactID: contactID) else { return }
+        withAnimation(Theme.Motion.snappy) { history = sends }
+    }
+
+    @ViewBuilder
+    private func menu(_ person: Contact) -> some View {
+        Section {
+            Button {
+                pendingValidity = ValidityChange([person], isValid: !person.isValid)
+            } label: {
+                Label(person.isValid ? "Mark Invalid" : "Mark Valid",
+                      systemImage: person.isValid ? "xmark.circle" : "checkmark.circle")
+            }
+        }
+        if person.isDeletable {
+            Section {
+                Button(role: .destructive) {
+                    Haptics.warning()
+                    confirmingDelete = true
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
+        }
+    }
+}
+
+/// Brings a part of the page up into place, a beat after the one above it.
+private struct Rise: ViewModifier {
+    let order: Int
+    let hasArrived: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: hasArrived || reduceMotion ? 0 : CGFloat(14 + order * 16))
+            .animation(.spring(duration: 0.55, bounce: 0.18).paced, value: hasArrived)
+    }
+}
+
+/// Where a person's details are changed.
+private struct ContactEditView: View {
+    let contact: Contact
+    let onSave: (Contact) -> Void
+
+    @Environment(\.dismiss) private var dismiss
     @State private var email: String
     @State private var name: String
     @State private var phone: String
@@ -29,29 +479,9 @@ struct ContactDetailView: View {
     @State private var greetingName: String
     @State private var linkedIn: String
     @State private var location: String
-    /// The last-saved values, so Cancel reverts correctly even after a save.
-    @State private var committed: Contact
-    /// Mirrors the contact's shared valid/invalid flag so the sheet updates the
-    /// moment you tap, without waiting for the round-trip and reload behind it.
-    @State private var isContactValid: Bool
-    /// The rule-in/rule-out tap, held until it's confirmed.
-    @State private var pendingValidity: ValidityChange?
 
-    @State private var history: [MailSend] = []
-    @State private var isLoadingHistory = true
-    @State private var selectedSend: MailSend?
-    @State private var confirmingDiscard = false
-    /// Flips the Copy button to "Copied" for a moment after it's used.
-    @State private var copied = false
-
-    init(contact: Contact, company: String,
-         onCompose: (() -> Void)? = nil,
-         onSetValidity: @escaping (Bool) -> Void,
-         onSave: @escaping (Contact) -> Void) {
+    init(contact: Contact, onSave: @escaping (Contact) -> Void) {
         self.contact = contact
-        self.company = company
-        self.onCompose = onCompose
-        self.onSetValidity = onSetValidity
         self.onSave = onSave
         _email = State(initialValue: contact.email)
         _name = State(initialValue: contact.name)
@@ -60,46 +490,31 @@ struct ContactDetailView: View {
         _greetingName = State(initialValue: contact.greetingName ?? "")
         _linkedIn = State(initialValue: contact.linkedIn ?? "")
         _location = State(initialValue: contact.location ?? "")
-        _committed = State(initialValue: contact)
-        _isContactValid = State(initialValue: contact.isValid)
     }
 
-    /// The address's bounce, while there's one to deal with. Gone as soon as the
-    /// address is corrected, the contact is ruled out, or it's dismissed.
-    private var bounce: Bounce? {
-        guard replySync.bounces[contact.id] != nil else { return nil }
-        return jobStore.bouncedContacts(from: replySync).first { $0.contact.id == contact.id }?.bounce
-    }
-
-    /// Whether the edited fields are complete enough to save. (Not to be confused
-    /// with `isContactValid`, which is whether the *person* is still worth mailing.)
-    /// Someone on file without an address can be saved without one, but an
-    /// address once on file can be corrected, not cleared: their sends and
-    /// replies are matched by it.
-    private var canSave: Bool {
-        ContactFields.isValid(email: email, name: name) && !(email.isEmpty && !committed.email.isEmpty)
-    }
-
-    /// True when at least one field differs from the last-saved state. Compared
-    /// the way `save()` would store it, so a field that only differs in what
-    /// saving normalizes away (an address's case) doesn't count as an edit.
-    private var hasChanges: Bool {
-        Self.editableFields(of: draft) != Self.editableFields(of: committed)
-    }
-
-    /// The form as `save()` would store it.
+    /// The form as it would be stored.
     private var draft: Contact {
-        var draft = committed
+        var draft = contact
         draft.takeDetails(from: Contact(email: email.lowercased(), name: name,
                                         phone: phone.isEmpty ? nil : phone, position: position,
                                         greetingName: greetingName.isEmpty ? nil : greetingName,
                                         linkedIn: ContactFields.trimmed(linkedIn),
                                         location: ContactFields.trimmed(location)))
-        draft.isValid = isContactValid
         return draft
     }
 
-    nonisolated private static func editableFields(of contact: Contact) -> [String?] {
+    /// Someone on file without an address can be saved without one, but an
+    /// address once on file can be corrected, not cleared: their sends and
+    /// replies are matched by it.
+    private var canSave: Bool {
+        ContactFields.isValid(email: email, name: name) && !(email.isEmpty && !contact.email.isEmpty)
+    }
+
+    /// Compared the way saving would store it, so a field that only differs in
+    /// what saving tidies away (an address's case) doesn't count as an edit.
+    private var hasChanges: Bool { fields(of: draft) != fields(of: contact) }
+
+    private func fields(of contact: Contact) -> [String?] {
         [contact.email.lowercased(), contact.name, contact.phone, contact.position, contact.greetingName,
          contact.linkedIn, contact.location]
     }
@@ -107,308 +522,47 @@ struct ContactDetailView: View {
     var body: some View {
         NavigationStack {
             PaperForm {
-                if !isEditing { header }
-
-                if !isContactValid { invalidBanner }
-
-                // A bounced address is the one thing about this contact that
-                // needs deciding, so it comes before the fields.
-                if let bounce, isContactValid, !isEditing {
-                    BounceSection(bounce: bounce, onMarkInvalid: {
-                        pendingValidity = ValidityChange([committed], isValid: false)
-                    }, onFixAddress: contact.isOwned ? {
-                        Haptics.tap()
-                        withAnimation(Theme.Motion.bouncy) { isEditing = true }
-                    } : nil, onDismiss: {
-                        Haptics.tap(0.5)
-                        withAnimation(Theme.Motion.snappy) { replySync.dismissBounce(contact.id) }
-                    })
-                }
-
-                // No company header: the card above already names it.
                 ContactFields(email: $email, name: $name, position: $position, phone: $phone,
                               greetingName: $greetingName, linkedIn: $linkedIn, location: $location,
-                              isEditing: isEditing, replyFrom: contact.replyFrom)
-
-                // The bounce section above has its own Mark as Invalid.
-                if bounce == nil || !isContactValid { validitySection }
-
-                Section("Sent History") {
-                    if isLoadingHistory {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("Loading history…").foregroundStyle(.inkMuted)
-                        }
-                    } else if history.isEmpty {
-                        Text("No mail sent to this contact yet.")
-                            .foregroundStyle(.inkMuted)
-                    } else {
-                        ForEach(history) { send in
-                            Button {
-                                Haptics.tap()
-                                selectedSend = send
-                            } label: {
-                                historyRow(send)
-                            }
-                            .tint(.ink)
-                        }
-                    }
-                }
+                              replyFrom: contact.replyFrom)
             }
-            // The header carries the name, as a Contacts card does; the bar only
-            // says so while the fields are open for editing.
-            .navigationTitle(isEditing ? "Edit Contact" : "")
+            .navigationTitle("Edit Contact")
             .navigationBarTitleDisplayMode(.inline)
-            // Laid out as Contacts lays out a card: Edit on the trailing side,
-            // and while editing, Cancel and Save where Done and Edit were.
+            .discardableEdits(hasChanges)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if isEditing {
-                        Button("Cancel") {
-                            if hasChanges {
-                                Haptics.warning()
-                                confirmingDiscard = true
-                            } else {
-                                Haptics.tap(0.5)
-                                withAnimation(Theme.Motion.bouncy) { cancelEdit() }
-                            }
-                        }
-                    } else {
-                        Button("Done") {
-                            Haptics.tap(0.5)
-                            dismiss()
-                        }
-                    }
-                }
                 ToolbarItem(placement: .confirmationAction) {
-                    if isEditing {
-                        Button("Save") { save() }.disabled(!canSave || !hasChanges)
-                    } else if contact.isOwned {
-                        // An imported contact is its owner's to change.
-                        Button("Edit") {
-                            Haptics.tap()
-                            withAnimation(Theme.Motion.bouncy) { isEditing = true }
-                        }
-                    }
-                }
-            }
-            .interactiveDismissDisabled(isEditing && hasChanges)
-            .alert("Discard your changes?", isPresented: $confirmingDiscard) {
-                Button("Keep Editing", role: .cancel) {}
-                Button("Discard Changes", role: .destructive) {
-                    withAnimation(Theme.Motion.bouncy) { cancelEdit() }
-                }
-            } message: {
-                Text("Your edits to this contact won't be saved.")
-            }
-            .task { await loadHistory() }
-            .validityAlert($pendingValidity) { change in
-                withAnimation(Theme.Motion.bouncy) { isContactValid = change.isValid }
-                onSetValidity(change.isValid)
-            }
-            // An Undo tapped in the banner below reverts the stored contact; the
-            // form follows it, unless it's mid-edit and the typing is the user's.
-            .onChange(of: stored.map(Self.editableFields)) { _, _ in
-                guard let stored, !isEditing else { return }
-                committed = stored
-                cancelEdit()
-            }
-            .undoBanner()
-            .sheet(item: $selectedSend) { send in
-                MailSummaryView(contact: contact(for: send), company: company, sendID: send.id)
-            }
-        }
-    }
-
-    /// Who this is, and the two things you open a contact to do: write to them,
-    /// or take their address somewhere else. Drawn the way a Contacts card
-    /// opens — the face, the name, the role — rather than as the first rows of
-    /// a form.
-    private var header: some View {
-        Section {
-            VStack(spacing: 12) {
-                MonogramAvatar(text: committed.displayName, size: 76)
-                    .grayscale(isContactValid ? 0 : 1)
-                VStack(spacing: 3) {
-                    Text(committed.displayName)
-                        .displayFont(24)
-                        .foregroundStyle(.ink)
-                        .multilineTextAlignment(.center)
-                    Text([committed.position, company].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.subheadline)
-                        .foregroundStyle(.inkMuted)
-                        .multilineTextAlignment(.center)
-                    if !committed.isNameDetected {
-                        NameNotDetectedLabel()
-                            .padding(.top, 2)
-                    }
-                }
-                HStack(spacing: 10) {
-                    actionTile("Mail", systemImage: "paperplane.fill",
-                               isEnabled: onCompose != nil && isContactValid && committed.isMailable) {
-                        Haptics.press()
-                        onCompose?()
-                    }
-                    actionTile(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc",
-                               isEnabled: !committed.email.isEmpty) {
-                        UIPasteboard.general.string = committed.email
+                    Button("Save") {
                         Haptics.success()
-                        withAnimation(Theme.Motion.pop) { copied = true }
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.6))
-                            withAnimation(Theme.Motion.pop) { copied = false }
-                        }
+                        onSave(draft)
+                        dismiss()
                     }
-                }
-                .padding(.top, 4)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-        }
-    }
-
-    /// One of the card's action buttons: glyph over label in a small tile, the
-    /// shape Contacts uses for Message, Call and Mail.
-    private func actionTile(_ title: String, systemImage: String, isEnabled: Bool,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 17, weight: .semibold))
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(height: 20)
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .contentTransition(.opacity)
-            }
-            .foregroundStyle(isEnabled ? Color.clay : Color.inkFaint)
-            .frame(width: 84, height: 58)
-            .background(Color.paperRaised, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                .strokeBorder(Color.hairline, lineWidth: 1))
-        }
-        .buttonStyle(BouncyPress(scale: 0.92))
-        .disabled(!isEnabled)
-    }
-
-    /// Says the state plainly at the top of the sheet, so an invalid contact is
-    /// obvious the moment it opens — the dimmed row in the list is a hint, this is
-    /// the answer.
-    private var invalidBanner: some View {
-        Section {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Marked invalid")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Not suggested to anyone, and can't be mailed.")
-                        .font(.caption)
-                        .foregroundStyle(.inkMuted)
-                }
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.statusInvalid)
-                    .symbolEffect(.bounce, value: isContactValid)
-            }
-        }
-        .popIn(anchor: .top)
-    }
-
-    /// The rule-in/rule-out control. Its own section under the fields: it isn't an
-    /// edit to the contact's details (it applies once confirmed, with no Save),
-    /// and the footer spells out that it lands for every user.
-    private var validitySection: some View {
-        Section {
-            // It changes the shared row for every user, so it asks first; the
-            // confirm plays the haptic for whichever of the two opposite acts
-            // it was, since the banner above changing is ambiguous on its own.
-            Button {
-                pendingValidity = ValidityChange([committed], isValid: !isContactValid)
-            } label: {
-                // Icon and text are coloured explicitly rather than via `.tint`:
-                // inside a Form the row keeps painting a button's icon with the
-                // app accent, so the label came out half green, half blue.
-                let colour = isContactValid ? Color.statusInvalid : Color.statusDone
-                Label {
-                    Text(isContactValid ? "Mark as Invalid" : "Mark as Valid")
-                        .foregroundStyle(colour)
-                } icon: {
-                    Image(systemName: isContactValid
-                          ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(colour)
+                    .disabled(!canSave || !hasChanges)
                 }
             }
-        } footer: {
-            Text(isContactValid
-                 ? "For a bounced address or someone who has left. They stay on the company page for the record, but drop out of Suggested and can no longer be mailed — for everyone who has them."
-                 : (contact.isOwned
-                    ? "Ruled out for everyone who has them. Fix the address above if it was wrong, then mark them valid to put them back in Suggested."
-                    : "Ruled out for everyone who has them. Mark them valid to put them back in Suggested."))
         }
     }
+}
 
-    private func historyRow(_ send: MailSend) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "paperplane.fill")
-                .foregroundStyle(.tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(send.sentAt?.formatted(date: .abbreviated, time: .shortened) ?? "Sent")
-                    .font(.subheadline)
-                    .lineLimit(1)
-                // Always a second line, so the history rows are one height.
-                let subject = send.subject.flatMap { $0.isEmpty ? nil : $0 }
-                Text(subject ?? "No subject recorded")
-                    .font(.caption)
-                    .foregroundStyle(subject == nil ? Color.inkFaint : Color.inkMuted)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption)
-                .foregroundStyle(.inkFaint)
+// MARK: - Getting there
+
+extension View {
+    /// Pushes a person's page while `contact` is set. `onOpenCompany` is the
+    /// way to their company, from a screen that isn't it.
+    func contactPage(_ contact: Binding<Contact?>, company: String,
+                     onOpenCompany: ((Contact) -> Void)? = nil) -> some View {
+        navigationDestination(item: Binding(get: { contact.wrappedValue.map(PersonRoute.init) },
+                                            set: { contact.wrappedValue = $0?.contact })) { route in
+            ContactDetailView(contact: route.contact, company: company,
+                              onOpenCompany: onOpenCompany.map { open in { open(route.contact) } })
         }
-        .padding(.vertical, 2)
     }
+}
 
-    /// A contact carrying this specific send's mail, for the summary drawer.
-    private func contact(for send: MailSend) -> Contact {
-        var c = Contact(id: contact.id, email: email, name: name,
-                        phone: phone.isEmpty ? nil : phone, position: position,
-                        greetingName: greetingName.isEmpty ? nil : greetingName,
-                        linkedIn: ContactFields.trimmed(linkedIn), location: ContactFields.trimmed(location))
-        c.sentAt = send.sentAt
-        c.sentSubject = send.subject
-        c.sentBody = send.body
-        return c
-    }
+/// A person's page, as somewhere to push: the same one for as long as it's
+/// the same person.
+private struct PersonRoute: Hashable {
+    let contact: Contact
 
-    private func cancelEdit() {
-        email = committed.email
-        name = committed.name
-        phone = committed.phone ?? ""
-        position = committed.position
-        greetingName = committed.greetingName ?? ""
-        linkedIn = committed.linkedIn ?? ""
-        location = committed.location ?? ""
-        isEditing = false
-    }
-
-    private func loadHistory() async {
-        defer { isLoadingHistory = false }
-        guard let email = jobStore.userEmail else { return }
-        history = (try? await SupabaseAPI.fetchSendHistory(userEmail: email, contactID: contact.id)) ?? []
-    }
-
-    /// This contact as the store currently holds it.
-    private var stored: Contact? { jobStore.contact(id: contact.id) }
-
-    private func save() {
-        let updated = draft
-        committed = updated
-        email = updated.email      // reflect the lowercased email back in the field
-        Haptics.success()
-        onSave(updated)
-        withAnimation(Theme.Motion.bouncy) { isEditing = false }
-    }
+    static func == (a: Self, b: Self) -> Bool { a.contact.id == b.contact.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(contact.id) }
 }

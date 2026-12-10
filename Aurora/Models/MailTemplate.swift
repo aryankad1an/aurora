@@ -56,6 +56,43 @@ enum MailPlaceholder: String, CaseIterable, Identifiable {
     }
 }
 
+extension MailPlaceholder {
+    /// A stretch of template text: words, or a placeholder among them.
+    enum Piece: Equatable {
+        case text(String)
+        case placeholder(MailPlaceholder)
+    }
+
+    /// `text` taken apart at its placeholders.
+    static func pieces(of text: String) -> [Piece] {
+        var pieces: [Piece] = []
+        var start = text.startIndex
+        var cursor = start
+        while let brace = text[cursor...].firstIndex(of: "{") {
+            guard let placeholder = allCases.first(where: { text[brace...].hasPrefix($0.token) }) else {
+                cursor = text.index(after: brace)
+                continue
+            }
+            if start < brace { pieces.append(.text(String(text[start..<brace]))) }
+            pieces.append(.placeholder(placeholder))
+            cursor = text.index(brace, offsetBy: placeholder.token.count)
+            start = cursor
+        }
+        if start < text.endIndex { pieces.append(.text(String(text[start...]))) }
+        return pieces
+    }
+
+    /// `text` with its placeholders by name, for where only words can go.
+    static func worded(_ text: String) -> String {
+        pieces(of: text).map { piece in
+            switch piece {
+            case .text(let words): words
+            case .placeholder(let placeholder): "“\(placeholder.shortLabel)”"
+            }
+        }.joined()
+    }
+}
+
 /// The concrete values used to replace placeholder tokens when composing.
 struct MailContext {
     /// Maps each placeholder to the value it should be replaced with.
@@ -235,7 +272,7 @@ extension MailTemplate {
     /// as the wrong company to the one person it mustn't. Knowing who it was
     /// written for is what lets the compose screen say so before it's sent.
     ///
-    /// - Parameter companies: the names to look for — the companies on Home.
+    /// - Parameter companies: the names to look for — the favourites.
     ///   Matched whole-word and case-sensitively: they're proper nouns, and
     ///   "Eternal" shouldn't match "eternally grateful".
     func writtenFor(amongst companies: [String]) -> String? {

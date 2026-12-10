@@ -1,72 +1,54 @@
 import SwiftUI
 
 /// A company's replies, newest first: who wrote back, when, and what they said.
-/// One panel on the company's screen, between its hiring details and the
-/// contacts, so the answers aren't left to be found one contact at a time.
-///
-/// Shows the latest few and folds the rest behind "Show all", so a company
-/// that answered often doesn't push its contacts off the screen.
+/// Folded to one line on the company's page, until it's tapped.
 struct CompanyRepliesCard: View {
     /// The company's contacts who replied, in any order.
     let replied: [Contact]
-    /// How many of the company's contacts were mailed, for the summary line.
-    let contacted: Int
     let onOpen: (Contact) -> Void
 
     @State private var isExpanded = false
-
-    /// How many show before "Show all".
-    private static let folded = 3
 
     private var sorted: [Contact] {
         replied.sorted { ($0.repliedAt ?? .distantPast) > ($1.repliedAt ?? .distantPast) }
     }
 
     var body: some View {
-        let all = sorted
-        let shown = isExpanded ? all : Array(all.prefix(Self.folded))
         VStack(alignment: .leading, spacing: 0) {
-            header(count: all.count)
-                .padding(14)
-            ForEach(shown) { contact in
-                Divider().overlay(Color.hairline)
-                row(contact)
-            }
-            if all.count > Self.folded {
-                Divider().overlay(Color.hairline)
-                Button {
-                    Haptics.tap()
-                    withAnimation(Theme.Motion.snappy) { isExpanded.toggle() }
-                } label: {
-                    Text(isExpanded ? "Show Fewer" : "Show All \(all.count)")
+            Button {
+                Haptics.tap()
+                withAnimation(.spring(duration: 0.4, bounce: 0.12).paced) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Replies")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.clay)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(.rect)
+                        .foregroundStyle(.inkMuted)
+                    Text("\(replied.count)")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.statusDone)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.inkMuted)
+                        .rotationEffect(.degrees(isExpanded ? -180 : 0))
                 }
-                .buttonStyle(.plain)
+                .padding(16)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            if isExpanded {
+                VStack(spacing: 0) {
+                    ForEach(sorted) { contact in
+                        Divider().overlay(Color.hairline)
+                        row(contact)
+                    }
+                }
+                .transition(.opacity)
             }
         }
-        .panelAccented(.olive)
-    }
-
-    private func header(count: Int) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "arrowshape.turn.up.left.fill")
-                .font(.body)
-                .foregroundStyle(Color.olive)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Replies")
-                    .font(.headline)
-                    .foregroundStyle(Color.ink)
-                Text(contacted > 0 ? "\(count) of \(contacted) contacted wrote back" : "\(count) wrote back")
-                    .font(.caption)
-                    .foregroundStyle(Color.inkMuted)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
+        .panel()
     }
 
     private func row(_ contact: Contact) -> some View {
@@ -88,29 +70,21 @@ struct CompanyRepliesCard: View {
                     }
                 }
                 if let snippet = contact.replyPreview {
-                    HStack(spacing: 7) {
-                        Capsule().fill(Color.olive).frame(width: 2.5)
-                        Text(snippet)
-                            .font(.caption)
-                            .foregroundStyle(.inkMuted)
-                            .lineLimit(3)
-                            .multilineTextAlignment(.leading)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text("No preview captured")
-                        .font(.caption)
-                        .foregroundStyle(.inkFaint)
+                    Text(snippet)
+                        .font(.footnote)
+                        .foregroundStyle(.inkMuted)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(CardPress())
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Shows the mail and the reply")
+        .accessibilityHint("Opens this person")
     }
 
     private func name(_ contact: Contact) -> some View {
@@ -123,6 +97,6 @@ struct CompanyRepliesCard: View {
     private func date(_ contact: Contact) -> some View {
         Text(contact.repliedAt?.activityLabel ?? "Replied")
             .font(.caption)
-            .foregroundStyle(Color.olive)
+            .foregroundStyle(Color.statusDone)
     }
 }

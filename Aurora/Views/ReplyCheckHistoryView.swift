@@ -29,11 +29,9 @@ struct ReplyCheckHistoryView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Theme.Space.gutter)
                         .padding(.vertical, 16)
-                        .animation(.smooth(duration: 0.45), value: record.steps.count)
+                        .animation(.smooth(duration: 0.45).paced, value: record.steps.count)
                     } else {
-                        InlineEmptyState(title: "Not checked yet",
-                                         systemImage: "clock",
-                                         message: "Your mail is checked for replies and bounces when the app opens.")
+                        InlineEmptyState(title: "Not checked yet")
                             .padding(.horizontal, Theme.Space.gutter)
                     }
                 }
@@ -73,10 +71,10 @@ struct ReplyCheckHistoryView: View {
                 }
             }
         }
-        // The paper is the sheet's own background, edge to edge. Drawn inside
+        // The black is the sheet's own background, edge to edge. Drawn inside
         // it instead, it stopped short of the floating sheet's sides and left
         // a strip of the system's glass down each edge.
-        .presentationBackground { RetroGround() }
+        .presentationBackground(Color.paper)
     }
 
     /// While a check runs, keep the step it's on in view.
@@ -188,7 +186,7 @@ struct TimelineRow: View {
         }
         // Steps still to come sit greyed out until their turn.
         .opacity(row.state == .waiting ? 0.4 : 1)
-        .animation(.smooth(duration: 0.4), value: row.state)
+        .animation(.smooth(duration: 0.4).paced, value: row.state)
     }
 
     @ViewBuilder

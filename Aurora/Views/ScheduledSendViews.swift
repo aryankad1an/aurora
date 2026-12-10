@@ -45,12 +45,12 @@ struct ScheduleSendSheet: View {
                         .datePickerStyle(.graphical)
                         .tint(.clay)
                 } footer: {
-                    Text("At that time you'll get a notification. Tap it — or open Aurora — to see what's going and send \(count == 1 ? "it" : "all \(count)") with one tap. Nothing goes without your OK.")
+                    Text("You'll be asked before anything goes.")
                 }
 
                 if notificationsDenied {
                     Section {
-                        Label("Notifications are off for Aurora, so there'll be no reminder. The batch waits in the mail queue and asks the next time you open the app.",
+                        Label("Notifications are off, so you'll be asked when you next open Aurora.",
                               systemImage: "bell.slash")
                             .font(.footnote)
                             .foregroundStyle(.kraft)
@@ -133,7 +133,6 @@ private struct DueBatchSummary: ViewModifier {
                                         if batch == nil, isEnabled, let due = queue.dueBatch { queue.snooze(due.id) }
                                     })) { batch in
             DueBatchSheet(batch: batch) {
-                QueuedCurtain.show(count: batch.pending)
                 queue.sendNow(batch.id)
             } onLater: {
                 queue.snooze(batch.id)
@@ -175,10 +174,7 @@ struct DueBatchSheet: View {
     private var summary: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                Image(systemName: "clock.badge.checkmark.fill")
-                    .font(.title)
-                    .foregroundStyle(.clay)
-                    .symbolEffect(.bounce, options: .nonRepeating)
+                HaloMark(symbol: "clock", size: Theme.Avatar.large)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(batch.companiesLabel)
                         .displayFont(20)
@@ -237,17 +233,17 @@ struct DueBatchSheet: View {
     private var pace: String {
         let minutes = Int((Double(batch.pending) * 1.3 / 60).rounded(.up))
         return batch.pending <= 1 ? "Goes out right away"
-            : "One after another, about \(minutes) minute\(minutes == 1 ? "" : "s") in all. You can keep using the app."
+            : "About \(minutes) minute\(minutes == 1 ? "" : "s")"
     }
 
     private var recipients: some View {
         let waiting = batch.mails.filter(\.status.isWaiting)
         return VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(title: "To", systemImage: "person.2", count: waiting.count)
+            SectionLabel(title: "To", count: waiting.count)
             WrappingHStack {
                 ForEach(waiting.prefix(Self.namesShown)) { mail in
                     HStack(spacing: 5) {
-                        MonogramAvatar(text: mail.displayName, size: 18)
+                        HaloMark(text: mail.displayName, size: 18)
                         Text(mail.displayName)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.ink)

@@ -1,82 +1,115 @@
 import SwiftUI
 
-/// The splash / sign-in screen. The app is gated behind a Gmail connection —
+/// The sign-in screen: the word and one button. The app is gated behind a Gmail connection —
 /// everything (companies, sent state, profile) is keyed to the signed-in address.
 struct LoginView: View {
     @Environment(GmailAuthStore.self) private var gmail
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hasArrived = false
 
     var body: some View {
-        VStack(spacing: 24) {
-            Spacer()
-
-            // The mark, on a raised tile like the app icon's.
-            AuroraMark(accent: .clay, bead: .ink, line: .inkFaint)
-                .padding(12)
-                .frame(width: 88, height: 88)
-                .background(Color.paperRaised, in: .rect(cornerRadius: 22, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.hairline, lineWidth: 1))
-                // The one piece of idle motion in the app, and only here: the
-                // sign-in screen has nothing else on it, and a mark that breathes
-                // says the app is running before anything has been tapped.
-                .phaseAnimator(reduceMotion ? [false] : [false, true]) { mark, lifted in
-                    mark.scaleEffect(lifted ? 1.03 : 1)
-                } animation: { _ in .easeInOut(duration: 2.4) }
-                .scaleEffect(gmail.isConnecting ? 0.92 : 1)
-                .animation(Theme.Motion.bouncy, value: gmail.isConnecting)
-                .accessibilityHidden(true)
-
-            VStack(spacing: 8) {
-                Text("Aurora")
-                    .font(.display(38, weight: .bold))
-                    .foregroundStyle(.ink)
-                Text("Track and send mails from your Gmail.")
-                    .font(.subheadline)
-                    .foregroundStyle(.inkMuted)
-                    .multilineTextAlignment(.center)
+        // Centred exactly where the launch screen has it, so the word holds
+        // still from the first frame to the list it becomes the title of.
+        Wordmark()
+            .overlay(alignment: .bottom) {
+                button
+                    .opacity(hasArrived ? 1 : 0)
+                    .offset(y: hasArrived || reduceMotion ? 0 : 12)
             }
+            .task {
+                // After the word's letters have come in.
+                try? await Task.sleep(for: .seconds(0.9))
+                withAnimation(.smooth(duration: 0.9)) { hasArrived = true }
+            }
+            // Connecting hands off to a Google sheet and comes back minutes later in
+            // the worst case, so the outcome is announced rather than only shown.
+            .sensoryFeedback(trigger: gmail.errorMessage != nil) { _, failed in
+                failed ? .error : nil
+            }
+            .sensoryFeedback(trigger: gmail.isConnected) { _, connected in
+                connected ? .success : nil
+            }
+            .messageAlert("Couldn't connect Gmail", message: gmail.errorMessage) {
+                gmail.errorMessage = nil
+            }
+    }
 
-            Spacer()
+    private var button: some View {
+        Button {
+            Haptics.press()
+            Task { await gmail.connect() }
+        } label: {
+            SignInLabel(isBusy: gmail.isConnecting)
+        }
+        .buttonStyle(SignInPress())
+        .disabled(gmail.isConnecting)
+        .accessibilityLabel(gmail.isConnecting ? "Connecting" : "Sign in with Gmail")
+        .padding(.horizontal, 28)
+        .padding(.bottom, 20)
+    }
+}
 
-            Button {
-                Haptics.press()
-                Task { await gmail.connect() }
-            } label: {
-                HStack(spacing: 8) {
-                    if gmail.isConnecting {
-                        ProgressView().tint(.white)
-                    } else {
-                        Image(systemName: "envelope.badge")
-                    }
-                    Text(gmail.isConnecting ? "Connecting…" : "Sign in with Gmail")
-                        .fontWeight(.semibold)
+/// A press dims the button; it never changes size.
+private struct SignInPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .animation(.easeOut(duration: configuration.isPressed ? 0.08 : 0.3), value: configuration.isPressed)
+    }
+}
+
+/// A capsule of dark glass, still until it's tapped. While Google is being
+/// asked, the light crossing the word above crosses the button too, on the
+/// same clock: through its words and along its edge.
+private struct SignInLabel: View {
+    let isBusy: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var height: CGFloat = 56
+
+    var body: some View {
+        TimelineView(.animation(paused: !isBusy || reduceMotion)) { timeline in
+            let light = LaunchTitle.aurora(at: isBusy && !reduceMotion ? LaunchClock.tick(timeline.date) : LaunchClock.time)
+            ZStack {
+                words("Sign in with Gmail", isShown: !isBusy)
+                    .foregroundStyle(Color.ink)
+                words("Connecting…", isShown: isBusy)
+                    .foregroundStyle(Color.inkMuted)
+                // As wide as the button, so the words and the edge catch the
+                // same light at the same moment.
+                Rectangle().fill(light)
+                    .mask { words("Connecting…", isShown: isBusy) }
+            }
+            .font(.body.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .glassEffect(.regular.tint(Color.paper.opacity(0.4)), in: .capsule)
+            .overlay {
+                ZStack {
+                    Capsule().strokeBorder(Color.ink.opacity(0.14), lineWidth: 1)
+                    Capsule().strokeBorder(light, lineWidth: 1.25)
+                        .opacity(isBusy ? 1 : 0)
                 }
-                .frame(maxWidth: .infinity)
+                .allowsHitTesting(false)
             }
-            .primaryButton()
-            .controlSize(.large)
-            .disabled(gmail.isConnecting)
+            .background {
+                Capsule().stroke(light, lineWidth: 6)
+                    .blur(radius: 14)
+                    .opacity(isBusy ? 0.55 : 0)
+            }
+            .contentShape(.capsule)
+        }
+        .animation(.smooth(duration: 0.45), value: isBusy)
+    }
 
-            Text("You need to sign in to continue.")
-                .font(.footnote)
-                .foregroundStyle(.inkMuted)
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Grain on the ground, under the controls, like the splash before it.
-        .background { FilmGrain().ignoresSafeArea() }
-        .paperScreen()
-        // Connecting hands off to a Google sheet and comes back minutes later in
-        // the worst case, so the outcome is announced rather than only shown.
-        .sensoryFeedback(trigger: gmail.errorMessage != nil) { _, failed in
-            failed ? .error : nil
-        }
-        .sensoryFeedback(trigger: gmail.isConnected) { _, connected in
-            connected ? .success : nil
-        }
-        .messageAlert("Couldn't connect Gmail", message: gmail.errorMessage) {
-            gmail.errorMessage = nil
-        }
+    /// One label leaves before the other arrives, so they're never read over
+    /// each other.
+    private func words(_ text: String, isShown: Bool) -> some View {
+        Text(text)
+            .opacity(isShown ? 1 : 0)
+            .animation(isShown ? .easeOut(duration: 0.3).delay(0.16) : .easeOut(duration: 0.14), value: isShown)
     }
 }

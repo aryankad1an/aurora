@@ -47,6 +47,7 @@ struct SendMailView: View {
     @Environment(GmailAuthStore.self) private var gmail
     @Environment(MailQueue.self) private var mailQueue
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .subheadline) private var envelopeLabelWidth: CGFloat = 40
 
     /// Everyone picked who can be mailed — all of them, however many. The
     /// queue sends them one after another, spaced out, so a big batch needs no
@@ -67,15 +68,15 @@ struct SendMailView: View {
     /// How tall every letter is drawn: the longest one's height (see `deckSizer`).
     @State private var deckHeight: CGFloat = 0
     @State private var editing: MailPreview?
-    /// The letter whose recipient is being given a name, and the name typed so far.
+    /// The letter whose recipient is being given a name.
     @State private var naming: MailPreview?
-    @State private var nameDraft = ""
     /// A template tap that would overwrite hand edits, held until confirmed.
     @State private var pendingTemplate: MailTemplate?
     /// The template the deck is being moved onto, while it is: its tile shows a
     /// spinner and the deck dims, so the tap answers at once.
     @State private var switchingTo: MailTemplate.ID?
     @State private var confirmingSend = false
+    @State private var isAddingTemplate = false
     /// The company each one-company template was written for (see
     /// `MailTemplate.writtenFor`), worked out once per template list.
     @State private var templateCompany: [MailTemplate.ID: String] = [:]
@@ -129,37 +130,29 @@ struct SendMailView: View {
                     apply(id: letter.id, subject: subject, body: body)
                 }
             }
+            .sheet(isPresented: $isAddingTemplate) {
+                TemplateEditorView(existing: nil) { new in
+                    Task { await templateStore.save(new) }
+                }
+            }
             .sheet(isPresented: $scheduling) {
                 ScheduleSendSheet(count: letters.count, confirmLabel: "Schedule") { date in
                     schedule(for: date)
                 }
             }
-            .alert("Replace your edits?",
-                   isPresented: Binding(get: { pendingTemplate != nil },
-                                        set: { if !$0 { pendingTemplate = nil } }),
-                   presenting: pendingTemplate) { template in
-                Button("Cancel", role: .cancel) {}
-                Button("Use “\(template.name)”", role: .destructive) {
-                    write(template, to: Set(letters.map(\.id)))
-                }
-            } message: { _ in
-                Text("Mails you've changed by hand will be rewritten from the template.")
+            .confirmAlert("Replace your edits?",
+                          message: "Mails you've changed by hand will be rewritten.",
+                          confirmLabel: "Replace", role: .destructive,
+                          isPresented: $pendingTemplate.isSet()) {
+                if let pendingTemplate { write(pendingTemplate, to: Set(letters.map(\.id))) }
             }
             .confirmAlert(letters.count == 1 ? "Send this mail now?" : "Send \(letters.count) mails now?",
                           message: sendConfirmation,
                           confirmLabel: "Send",
                           isPresented: $confirmingSend) { send() }
-            .alert("No name detected",
-                   isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } }),
-                   presenting: naming) { letter in
-                TextField("Name to greet them by", text: $nameDraft)
-                    .textInputAutocapitalization(.words)
-                Button("Save") { saveName(nameDraft, for: letter) }
-                Button("Leave Empty", role: .cancel) {}
-            } message: { letter in
-                Text("Their contact, replies and your mail don't name \(letter.email), and the address "
-                     + "doesn't spell a name out, so this mail opens “Hi,”. Add the name to greet them by — "
-                     + "it's saved to the contact — or leave it empty.")
+            .textPrompt("Who is this?", message: naming?.email ?? "", placeholder: "Name",
+                        isPresented: $naming.isSet()) { name in
+                if let naming { saveName(name, for: naming) }
             }
             .onAppear(perform: start)
             // Recipients with only an address to greet them by are looked up in
@@ -188,7 +181,7 @@ struct SendMailView: View {
                         .foregroundStyle(.ink)
                         .lineLimit(1)
                 } else {
-                    Label("Gmail isn't connected — connect it in Settings", systemImage: "exclamationmark.triangle.fill")
+                    Label("Connect Gmail in Settings", systemImage: "exclamationmark.triangle.fill")
                         .font(.subheadline)
                         .foregroundStyle(.kraft)
                         .lineLimit(2)
@@ -228,9 +221,7 @@ struct SendMailView: View {
 
             if alreadyQueued > 0 {
                 Divider().overlay(Color.hairline).padding(.leading, 64)
-                Label(alreadyQueued == 1
-                      ? "1 person is already in the mail queue, so they're left out"
-                      : "\(alreadyQueued) people are already in the mail queue, so they're left out",
+                Label("\(alreadyQueued) already in the mail queue",
                       systemImage: "tray.full")
                     .font(.caption)
                     .foregroundStyle(.kraft)
@@ -248,10 +239,11 @@ struct SendMailView: View {
     private func envelopeLine<Content: View>(_ label: String, alignsToChips: Bool = false,
                                              @ViewBuilder content: () -> Content) -> some View {
         HStack(alignment: alignsToChips ? .top : .firstTextBaseline, spacing: 12) {
-            Text(label.uppercased())
-                .font(.caption2.weight(.bold).monospaced())
+            Text(label)
+                .font(.subheadline)
                 .foregroundStyle(.inkFaint)
-                .frame(width: 40, alignment: .leading)
+                .fixedSize()
+                .frame(width: envelopeLabelWidth, alignment: .leading)
                 .padding(.top, alignsToChips ? 8 : 0)
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -266,14 +258,11 @@ struct SendMailView: View {
     /// from is lit; tapping another re-writes them all at once.
     private var templateShelf: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(title: "Template", systemImage: "doc.text", count: templates.isEmpty ? nil : templates.count)
+            SectionLabel(title: "Template", count: templates.isEmpty ? nil : templates.count)
                 .padding(.horizontal, Theme.Space.gutter)
 
             if templates.isEmpty {
-                InlineEmptyState(title: "No templates yet",
-                                 systemImage: "doc.text",
-                                 message: "Write one in the Templates tab — it fills in each person's name, role and company for you.")
-                    .padding(.horizontal, Theme.Space.gutter)
+                InlineEmptyState(title: "No templates yet", actionTitle: "New Template") { isAddingTemplate = true }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
@@ -322,8 +311,7 @@ struct SendMailView: View {
                             .background(Color.clay.opacity(0.14), in: Capsule())
                     }
                 }
-                Text(template.subject.isEmpty ? "No subject" : template.subject)
-                    .font(.caption)
+                ChipText(template.subject.isEmpty ? "No subject" : template.subject, style: .caption1)
                     .foregroundStyle(template.subject.isEmpty ? Color.inkFaint : Color.inkMuted)
                     .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)
@@ -336,12 +324,7 @@ struct SendMailView: View {
             }
             .padding(12)
             .frame(width: 176, alignment: .leading)
-            .background(isAll ? Color.clay.opacity(0.10) : Color.paperRaised,
-                        in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                    .strokeBorder(isAll ? Color.clay : Color.hairline, lineWidth: isAll ? 1.5 : 1)
-            }
+            .panelAccented(isAll ? .clay : nil)
             .animation(Theme.Motion.pop, value: isAll)
         }
         .buttonStyle(CardPress())
@@ -355,7 +338,7 @@ struct SendMailView: View {
         if !letters.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    SectionLabel(title: letters.count == 1 ? "Mail" : "Mails", systemImage: "envelope")
+                    SectionLabel(title: letters.count == 1 ? "Mail" : "Mails")
                     Spacer()
                     if letters.count > 1 {
                         DeckCounter(letters: letters, focus: focus)
@@ -370,7 +353,7 @@ struct SendMailView: View {
                                face: batch.face(of: letter),
                                minHeight: deckHeight,
                                onEdit: { editing = letter },
-                               onAddName: { nameDraft = ""; naming = letter }) {
+                               onAddName: { naming = letter }) {
                         letterMenu(letter)
                     }
                 }
@@ -473,9 +456,7 @@ struct SendMailView: View {
     }
 
     private var sendConfirmation: String {
-        var message = letters.count == 1
-            ? "It goes out from your Gmail and can't be unsent."
-            : "They go out from your Gmail one after another, and can't be unsent. You can keep using the app while they do."
+        var message = letters.count == 1 ? "It can't be unsent." : "They can't be unsent."
         if mismatchCount > 0 {
             message += mismatchCount == 1
                 ? " One of them was written for a different company."
@@ -483,8 +464,8 @@ struct SendMailView: View {
         }
         if tally.nameless > 0 {
             message += tally.nameless == 1
-                ? " One opens with “Hi,”: no name was detected for them."
-                : " \(tally.nameless) open with “Hi,”: no name was detected for them."
+                ? " One opens with “Hi,”."
+                : " \(tally.nameless) open with “Hi,”."
         }
         return message
     }
@@ -722,7 +703,6 @@ struct SendMailView: View {
         // to sending one, and this is the last moment the user is still holding
         // the phone waiting to find out that it worked.
         Haptics.cascade(letters.count)
-        QueuedCurtain.show(count: letters.count)
         mailQueue.enqueue(makeBatch(scheduledFor: nil))
         finish()
     }
@@ -730,7 +710,6 @@ struct SendMailView: View {
     private func schedule(for date: Date) {
         guard !letters.isEmpty else { return }
         Haptics.success()
-        QueuedCurtain.show(count: letters.count, scheduledFor: date)
         mailQueue.enqueue(makeBatch(scheduledFor: date))
         finish()
     }
@@ -790,7 +769,8 @@ private struct DeckScroller<Card: View>: View {
                 ForEach(letters) { letter in
                     card(letter)
                         .containerRelativeFrame(.horizontal) { width, _ in
-                            width - Theme.Space.gutter * 2 - (letters.count > 1 ? deckPeek : 0)
+                            // The width left inside the margins.
+                            width - (letters.count > 1 ? deckPeek : 0)
                         }
                         .id(letter.id)
                 }
@@ -893,7 +873,7 @@ private struct RecipientChip: View, Equatable {
         // No haptic of its own: the deck's selection tick plays as it lands.
         Button(action: onTap) {
             HStack(spacing: 6) {
-                MonogramAvatar(text: name, size: 22)
+                HaloMark(text: name, size: 22)
                 Text(name.split(separator: " ").first.map(String.init) ?? name)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(isFocused ? Color.ink : Color.inkMuted)
@@ -919,7 +899,7 @@ private struct RecipientChip: View, Equatable {
 
 // MARK: - Letter
 
-/// One mail, drawn as a sheet of letter paper: who it's to, the subject set
+/// One mail, drawn as a letter: who it's to, the subject set
 /// large, then the body exactly as it will arrive.
 private struct LetterCard<MenuItems: View>: View {
     let letter: MailPreview
@@ -956,7 +936,7 @@ private struct LetterCard<MenuItems: View>: View {
                 }
                 .padding(14)
             } else {
-                Text("Choose a template above and this mail writes itself.")
+                Text("Choose a template")
                     .font(.callout)
                     .foregroundStyle(.inkFaint)
                     .frame(maxWidth: .infinity, minHeight: 160)
@@ -987,7 +967,7 @@ private struct LetterCard<MenuItems: View>: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            MonogramAvatar(text: letter.name, size: Theme.Avatar.small)
+            HaloMark(text: letter.name, size: Theme.Avatar.small)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(letter.name)
@@ -1004,27 +984,13 @@ private struct LetterCard<MenuItems: View>: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
-            Button {
-                Haptics.tap()
-                onEdit()
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.clay)
-                    .frame(width: 34, height: 34)
-                    .background(Color.clay.opacity(0.12), in: Circle())
-            }
-            .buttonStyle(BouncyPress(scale: 0.84))
-            .accessibilityLabel("Edit mail to \(letter.name)")
+            CircleIconButton(systemImage: "square.and.pencil", tint: .clay,
+                             accessibilityLabel: "Edit mail to \(letter.name)", action: onEdit)
 
             Menu {
                 menu()
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.inkMuted)
-                    .frame(width: 34, height: 34)
-                    .background(Color.paperSunken, in: Circle())
+                GlassBead(systemImage: "ellipsis")
             }
             .accessibilityLabel("More for \(letter.name)")
         }

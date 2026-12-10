@@ -32,17 +32,17 @@ struct UndoBannerView: View {
                         Task { await coordinator.undo() }
                     }
                     .font(.subheadline.weight(.semibold))
-                    .filledButton()
+                    .foregroundStyle(Color.clay)
+                    .buttonStyle(.plain)
                     .accessibilityHint("Reverts the change")
                 }
             }
             .accessibilityElement(children: .combine)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            // Glass, like every other floating bar in the app: it hovers over
-            // whatever screen it lands on, and the material keeps that screen
-            // legible underneath instead of blanking a strip of it.
-            .glassEffect(.regular.interactive(), in: .capsule)
+            // Glass, like the queue's shelf, and as dark: the screen passing
+            // under it doesn't show through its words.
+            .glassEffect(.regular.tint(Color.paper.opacity(0.7)).interactive(), in: .capsule)
             .padding(.horizontal, Theme.Space.gutter)
             .padding(.bottom, 8)
             .transition(.glassRise)

@@ -24,7 +24,6 @@ nonisolated final class KeyRing: @unchecked Sendable {
 
     var accountKey: SymmetricKey? { lock.withLock { _accountKey } }
     var ownVaultID: String? { lock.withLock { _ownVaultID } }
-    var ownKeyID: String? { lock.withLock { _ownKeyID } }
     var readableVaults: Set<String> { lock.withLock { _readableVaults } }
 
     func set(accountKey: SymmetricKey?) { lock.withLock { _accountKey = accountKey } }

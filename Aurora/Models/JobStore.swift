@@ -11,8 +11,8 @@ import Observation
 /// the whole app frozen.
 @Observable
 final class JobStore {
-    /// The user's tracked companies, with contacts and sent state. Drives Home's
-    /// "Tracking" section.
+    /// The user's favourites, with contacts and sent state. "Tracked" is what
+    /// the database calls them.
     private(set) var jobs: [Job] = [] {
         didSet { trackedIDs = Set(jobs.map(\.id)) }
     }
@@ -20,19 +20,24 @@ final class JobStore {
     /// is a lookup rather than a scan.
     private var trackedIDs = Set<String>()
     /// Every company in the shared catalog, with contacts and this user's sent
-    /// state overlaid. Drives the Companies list.
+    /// state overlaid, as far as it's been paged in.
     private(set) var allCompanies: [Job] = []
+    /// Every company with people on file, A to Z: what the main list shows.
+    /// Fetched behind each load, and empty until the first one is in, or when
+    /// it couldn't be fetched, which leaves the list to the pages.
+    private(set) var catalog: [CatalogEntry] = []
+    @ObservationIgnored private var catalogTask: Task<Void, Never>?
     /// Companies opened directly (a deep link, an Activity row) that sit beyond
     /// the catalog pages loaded so far. Kept apart from `allCompanies` so the
     /// paged, name-sorted list never has rows spliced into the middle of it.
     private var detachedCompanies: [String: Job] = [:]
     /// The Activity feed: every contact the user has sent to, newest first.
     /// Loaded from the send history, so it's independent of which companies are
-    /// currently tracked on Home.
+    /// favourites.
     private(set) var activity: [ActivityEntry] = []
     /// True while the feed is being built. It's the slowest part of a load — a
     /// request per fifty people mailed, six seconds on a long history — and only the
-    /// Activity tab shows it, so it's built after the rest has been shown.
+    /// Activity shows it, so it's built after the rest has been shown.
     private(set) var isLoadingActivity = false
     @ObservationIgnored private var activityTask: Task<Void, Never>?
     /// This user's raw send rows, kept so reply syncing can work out which sends
@@ -56,19 +61,19 @@ final class JobStore {
     private(set) var hasMoreCompanies = true
     private(set) var isLoadingMoreCompanies = false
     /// The scope switch whose first page the spinner is waiting on. Only that
-    /// switch turns it off: a quicker tap on another chip, or a page that was
+    /// switch turns it off: a quicker pick of another, or a page that was
     /// already loading, would otherwise end it while the new list is still empty.
     private var scopeLoad: UUID?
     /// How many catalog rows have been paged in from the server.
     private var companyOffset = 0
 
-    /// Which slice of the catalog the Companies tab lists. Changing it pages
+    /// Which slice of the catalog the main list shows. Changing it pages
     /// the catalog in again from the server (see `setScope`).
     private(set) var catalogScope = CatalogScope.all
-    /// How many companies each scope holds, for the filter chips. Missing until
-    /// counted; best-effort, so a failed count leaves the chip without a figure.
+    /// How many companies each scope holds, for the Show menu. Missing until
+    /// counted; best-effort, so a failed count leaves its item without a figure.
     private(set) var scopeCounts: [CatalogScope: Int] = [:]
-    /// The first pages of each scope already fetched, so a chip tap shows its
+    /// The first pages of each scope already fetched, so picking one shows its
     /// list the same frame instead of waiting on the network. Always refreshed
     /// behind the scenes after it's shown (see `setScope`).
     private struct CatalogPage {
@@ -124,11 +129,11 @@ final class JobStore {
     /// of one), so what's filed under the name — the personalised line — follows.
     @ObservationIgnored var onRename: ((_ from: String, _ to: String) -> Void)?
 
-    // MARK: - Home selection (synced per account)
+    // MARK: - Favourites (synced per account)
 
-    /// Which companies are on Home now lives server-side in `tracked_companies`,
-    /// keyed by account email, so a user's selection follows them across devices.
-    /// This on-device copy is a cache: it lets Home render its membership instantly
+    /// Which companies are favourites lives server-side in `tracked_companies`,
+    /// keyed by account email, so they follow the user across devices.
+    /// This on-device copy is a cache: it lets the list show them instantly
     /// and survive an offline launch, but the server is the source of truth and
     /// overwrites it on every successful load.
     private let trackedFile = JSONFile<[String: [String]]>(name: "home_companies.json")
@@ -198,6 +203,15 @@ final class JobStore {
         return nil
     }
 
+    /// The company a contact is at, asked of the server when it isn't one
+    /// held in memory.
+    func companyID(ofContact id: Contact.ID) async -> String? {
+        for source in [allCompanies, jobs, Array(detachedCompanies.values), searchResults] {
+            if let company = source.first(where: { $0.contacts.contains { $0.id == id } }) { return company.id }
+        }
+        return try? await SupabaseAPI.companyID(ofContact: id)
+    }
+
     /// Load a specific company by id from Supabase if it isn't already in memory.
     @discardableResult
     func loadCompanyIfNeeded(id: String) async -> Job? {
@@ -245,7 +259,7 @@ final class JobStore {
     }
 
     /// Companies matching `query` by their own fields or a contact's, for a
-    /// picker: the Companies tab's search is left as it is.
+    /// picker: the main list's search is left as it is.
     func companiesMatching(_ query: String) async throws -> [Job] {
         try await serverSearch(query)
     }
@@ -270,7 +284,7 @@ final class JobStore {
         Task { _ = try? await directorySearchIndex() }
     }
 
-    /// Whether the company is on this user's Home.
+    /// Whether the company is one of this user's favourites.
     func isTracked(_ id: String) -> Bool {
         trackedIDs.contains(id)
     }
@@ -410,10 +424,10 @@ final class JobStore {
         return await sync.checkBounce(of: send, address: address, sends: sends, emailByContact: emailByContact)
     }
 
-    // MARK: - Tracking (home selection, syncs per account)
+    // MARK: - Favouriting (syncs per account)
 
-    /// Track a company on this user's Home. Optimistic: it appears in the tracked
-    /// list immediately (reusing the full catalog row we already have), with the
+    /// Favourite a company. Optimistic: it appears among the favourites
+    /// immediately (reusing the full catalog row we already have), with the
     /// server write fired in the background.
     func track(companyID: String) {
         guard let email = userEmail else { return }
@@ -425,8 +439,8 @@ final class JobStore {
         pushTracked(add: true, companyID: companyID, email: email)
     }
 
-    /// Untrack a company from this user's Home. Instant + background push; the
-    /// shared catalog (and anyone else's Home) is untouched.
+    /// Unfavourite a company. Instant + background push; the shared catalog (and
+    /// anyone else's favourites) is untouched.
     func untrack(companyID: String) {
         guard let email = userEmail else { return }
         mutateTracked { $0.removeAll { $0 == companyID } }
@@ -434,15 +448,12 @@ final class JobStore {
         pushTracked(add: false, companyID: companyID, email: email)
     }
 
-    /// Track several companies at once (Companies multi-select).
+    /// Favourite several companies at once.
     func trackCompanies(_ ids: [String]) {
         for id in ids { track(companyID: id) }
     }
 
-    /// Untrack via a `Job` — powers Home's swipe-to-remove.
-    func deleteJob(_ job: Job) { untrack(companyID: job.id) }
-
-    /// Re-track a company that was just removed from Home — powers the Undo action.
+    /// Favourite a company again after it was just removed — powers Undo.
     func restoreJob(_ job: Job) {
         guard let email = userEmail else { return }
         mutateTracked { if !$0.contains(job.id) { $0.append(job.id) } }
@@ -450,7 +461,7 @@ final class JobStore {
         insertSorted(job)
     }
 
-    /// Insert a job keeping the alphabetical order Home displays.
+    /// Insert a job keeping the favourites in alphabetical order.
     private func insertSorted(_ job: Job) {
         guard !isTracked(job.id) else { return }
         jobs = (jobs + [job]).sortedByName()
@@ -598,7 +609,7 @@ final class JobStore {
     }
 
     /// Delete catalog companies (upstream, for everyone) in one request. They leave
-    /// every list at once; the reload after reconciles Home's cache and the
+    /// every list at once; the reload after reconciles the favourites and the
     /// filter counts against the server.
     ///
     /// A company holding contacts this account doesn't own — someone else's,
@@ -879,7 +890,7 @@ final class JobStore {
     /// Everything the database holds that this account can see, opened: the
     /// shared catalog (companies, hiring sources), the contacts of every vault
     /// it reads, and this account's own rows (sends, templates, profile,
-    /// Home's companies). Other people's sends and templates are theirs, and
+    /// the favourites). Other people's sends and templates are theirs, and
     /// stay out; sealed fields are written out as plain text.
     func exportSnapshot() async throws -> DataExport {
         guard let email = userEmail else { throw ExportError.signedOut }
@@ -952,12 +963,13 @@ final class JobStore {
             jobs = []; allCompanies = []; detachedCompanies = [:]; searchResults = []
             activity = []; sends = []; sources = [:]; companyLinks = [:]; scopeCounts = [:]; catalogScope = .all
             companyOffset = 0; hasMoreCompanies = true; scopePages = [:]
+            catalogTask?.cancel(); catalog = []
             hasLoaded = false
             return
         }
 
         // One-time per account: lift any pre-sync, on-device selection up to the
-        // server so it isn't lost now that the server owns Home membership.
+        // server so it isn't lost now that the server owns the favourites.
         if !hasMigrated(email) {
             let serverIDs = Set(try await SupabaseAPI.fetchTrackedIDs(userEmail: email))
             for id in (trackedByEmail[email] ?? []) where !serverIDs.contains(id) {
@@ -1017,6 +1029,20 @@ final class JobStore {
         lastLoadFailed = false
         hasLoaded = true
         warmScopes()
+        refreshCatalog()
+    }
+
+    /// Fetch the A–Z index again in the background. Best-effort: a failed
+    /// fetch leaves the last one showing.
+    private func refreshCatalog() {
+        catalogTask?.cancel()
+        let replied = Set(latestSendByContact.filter { $0.value.hasReplied }.keys)
+        catalogTask = Task {
+            guard let rows = try? await SupabaseAPI.fetchCatalogIndex() else { return }
+            let entries = await Task.detached { CatalogEntry.list(rows, replied: replied) }.value
+            guard !Task.isCancelled else { return }
+            if catalog != entries { catalog = entries }
+        }
     }
 
     /// Fetch the first page of every scope not yet held, in the background, so
@@ -1060,7 +1086,7 @@ final class JobStore {
     /// A scope seen before (or warmed in the background) shows at once and is
     /// refreshed behind the scenes; one not held yet clears the list, so the
     /// screen shows its spinner rather than the old scope's rows under the new
-    /// chip.
+    /// name.
     func setScope(_ scope: CatalogScope) async {
         guard scope != catalogScope else { return }
         scopePages[catalogScope] = CatalogPage(companies: allCompanies, offset: companyOffset,
@@ -1138,7 +1164,7 @@ final class JobStore {
             let entries = try? await SupabaseAPI.fetchActivity(sends: sends, held: held)
             guard !Task.isCancelled, let self else { return }
             // Activity is built from the send history (not the tracked list), so
-            // removing a company from Home leaves its sent records here untouched, and
+            // unfavouriting a company leaves its sent records here untouched, and
             // every send — including repeats to the same contact — is its own row.
             if let entries { self.activity = entries.sorted { Self.newestFirst($0, $1) } }
             self.isLoadingActivity = false
@@ -1226,7 +1252,7 @@ final class JobStore {
         Dictionary(sends.map { ($0.contactID, $0) }, uniquingKeysWith: { latest, _ in latest })
     }
 
-    /// Every company held in memory, each once: the catalog pages, then Home's
+    /// Every company held in memory, each once: the catalog pages, then the favourites
     /// list, companies opened directly, and search hits.
     private var knownCompanies: [Job] {
         var seen = Set<String>()
@@ -1286,7 +1312,7 @@ final class JobStore {
 
     // MARK: - Local-first changes
     //
-    // Every copy of a company the store holds — Home, the catalog pages, search
+    // Every copy of a company the store holds — favourites, the catalog pages, search
     // hits, companies opened directly, each scope's cached page, and the contacts
     // inside the Activity feed — is changed together, each array assigned once
     // (assigning `jobs` rebuilds the tracked-id set, and every assignment redraws
@@ -1360,15 +1386,16 @@ final class JobStore {
     /// Replace the company with this id wherever it's held.
     private func replaceCompany(_ company: Job) {
         forHeld(where: { $0.id == company.id }) { $0 = company }
-        // A rename can change where it sits on Home.
+        // A rename can change where it sits among the favourites.
         if jobs.contains(where: { $0.id == company.id }) { jobs = jobs.sortedByName() }
     }
 
-    /// Take these companies out of every held list, Home included.
+    /// Take these companies out of every held list, favourites included.
     private func removeCompanies(_ ids: Set<String>) {
         jobs.removeAll { ids.contains($0.id) }
         allCompanies.removeAll { ids.contains($0.id) }
         searchResults.removeAll { ids.contains($0.id) }
+        catalog.removeAll { ids.contains($0.id) }
         for id in ids { detachedCompanies[id] = nil }
         for scope in Array(scopePages.keys) {
             scopePages[scope]?.companies.removeAll { ids.contains($0.id) }
@@ -1388,6 +1415,8 @@ final class JobStore {
     /// key changed): everything is fetched again through the new set.
     func accessChanged() async {
         directory = nil
+        catalogTask?.cancel()
+        catalog = []
         searchResults = []
         detachedCompanies = [:]
         scopePages = [:]

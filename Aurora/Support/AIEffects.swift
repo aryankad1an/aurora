@@ -1,30 +1,17 @@
 import SwiftUI
 
-// MARK: - Apple Intelligence look
+// MARK: - Writing help's look
 //
-// The AI features share one visual language: a slowly turning ring of soft
-// colour around whatever the model is working on or changed, a shimmer across
-// text it is reading, and a burst of sparkles when a change is kept. All of it holds still
-// when Reduce Motion is on, and none of it blurs — a blur redrawn every frame
+// Text the model is reading shimmers, and a ring of the northern lights turns
+// around text it has just changed. Both hold still when Reduce Motion is on, and none of it blurs — a blur redrawn every frame
 // is the cost the rest of the app's motion avoids (see LiquidMotion.swift).
 
 enum AIStyle {
-    /// Pink through violet to blue: the colours Apple Intelligence glows with,
-    /// read as the app's own because they sit beside the app's accent.
-    static let colors: [Color] = [
-        Color(red: 1.00, green: 0.42, blue: 0.55),
-        Color(red: 1.00, green: 0.66, blue: 0.36),
-        Color(red: 0.69, green: 0.47, blue: 0.97),
-        Color(red: 0.34, green: 0.60, blue: 1.00),
-        Color(red: 0.30, green: 0.84, blue: 0.86)
-    ]
+    /// The northern lights, as on the launch screen and the icon.
+    static let colors = AuroraMark.aurora
 
     static func gradient(angle: Angle = .zero) -> AngularGradient {
         AngularGradient(colors: colors + [colors[0]], center: .center, angle: angle)
-    }
-
-    static var linear: LinearGradient {
-        LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 

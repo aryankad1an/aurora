@@ -3,11 +3,12 @@ import SwiftUI
 /// Shared design tokens so spacing, sizing, and semantic color usage stay
 /// consistent across every screen instead of being re-picked ad hoc per view.
 enum Theme {
-    /// Avatar diameters. `medium` for primary list rows, `small` for dense or
-    /// secondary contexts.
+    /// Mark sizes. `large` for the app's lists, `medium` for cards, `small`
+    /// for dense or secondary contexts.
     enum Avatar {
         static let small: CGFloat = 36
         static let medium: CGFloat = 44
+        static let large: CGFloat = 48
     }
 }
 
@@ -136,6 +137,8 @@ extension String {
     /// Mail's and Outlook's header shapes are recognised; a snippet that is
     /// nothing but a header is left as it is.
     var withoutQuoteHeader: String {
+        // Asked by every row of the feed: most have no header to look for.
+        guard contains("On") else { return self }
         let header = #"(?s)\s+On\s+(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?|\d{1,2}\s+[A-Z][a-z]+\.?,?\s+\d{4},?|[A-Z][a-z]+\.?\s+\d{1,2},?\s+\d{4},?)\s.*$"#
         guard let range = range(of: header, options: .regularExpression) else { return self }
         let answer = self[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)

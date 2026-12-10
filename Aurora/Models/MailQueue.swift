@@ -136,7 +136,9 @@ final class MailQueue {
     /// The batch mail is going out from right now.
     private(set) var runningBatchID: UUID?
     /// Pause was tapped and the mail already in flight is finishing.
-    private(set) var isStopping = false
+    private(set) var isStopping = false {
+        didSet { if isStopping { stopWaiting() } }
+    }
     /// Set when a run finishes so the shelf can report it. Cleared by `acknowledge()`.
     private(set) var outcome: Outcome?
     /// Advanced whenever a scheduled time may have passed, so what's due is
@@ -221,6 +223,8 @@ final class MailQueue {
     #endif
     private var wakeTask: Task<Void, Never>?
     private var isReconciling = false
+    /// Cuts short whatever the run is waiting on. See `unlessStopped`.
+    private var abandonWait: (() -> Void)?
 
     // MARK: - Reading
 
@@ -263,6 +267,10 @@ final class MailQueue {
         guard !isRunning, let first = line.first else { return false }
         return isHeld || first.isPaused
     }
+
+    /// Every mail has gone, and the run is only looking for bounces: there's
+    /// nothing to pause, only a check to leave off.
+    var isSettling: Bool { isRunning && line.isEmpty }
 
     /// The batch that goes next, when the line is free to go on.
     private var nextUp: MailBatch? {
@@ -394,6 +402,8 @@ final class MailQueue {
     /// Pause, or the queue itself (a batch waiting to carry on goes now).
     func playQueue() {
         setHeld(nil)
+        // Played again before the mail in flight finished: the run goes on.
+        isStopping = false
         for batch in line where batch.isPaused {
             ScheduledMailNotifier.cancelResume(batch.id)
             update(batch.id) { batch in
@@ -403,6 +413,13 @@ final class MailQueue {
             }
         }
         startNext()
+        changed()
+    }
+
+    /// Leave off the check for bounces a run ends with: the mail has all gone.
+    func skipCheck() {
+        guard isSettling else { return }
+        isStopping = true
         changed()
     }
 
@@ -432,6 +449,7 @@ final class MailQueue {
     /// Carry on with a paused batch — or, for a scheduled one, go back to waiting
     /// for its time.
     func resume(_ id: UUID) {
+        if runningBatchID == id, !isHeld { isStopping = false }
         ScheduledMailNotifier.cancelResume(id)
         update(id) { batch in
             batch.isPaused = false
@@ -511,13 +529,6 @@ final class MailQueue {
         batches.removeAll(where: \.isFinished)
         if let outcome, batch(outcome.batchID) == nil { self.outcome = nil }
         save()
-    }
-
-    /// Mails that can be taken out of the queue without losing anything: not
-    /// sent, and not possibly sent (a mail cut off mid-send is checked first).
-    func removableCount(in id: UUID) -> Int {
-        guard runningBatchID != id else { return 0 }
-        return batch(id)?.mails.count { $0.status.isRemovable } ?? 0
     }
 
     /// Take mails out of a batch — they won't be sent. Sent mail stays as the
@@ -659,6 +670,10 @@ final class MailQueue {
                         sent += 1
                         continue
                     }
+                } catch is Stopped {
+                    // Paused while it was being looked for: it's looked for
+                    // again before it can go.
+                    break
                 } catch let error as GmailAuthError where error.endsRun {
                     update(id) { $0.isPaused = true }
                     stoppedBecause = error.localizedDescription
@@ -777,7 +792,7 @@ final class MailQueue {
                 let gap = timing.spacing + .milliseconds(jitter > 0 ? Int.random(in: -jitter...jitter) : 0)
                 show(.pacing(after: mail.displayName, next: .now.addingTimeInterval(Double(gap.components.seconds)
                     + Double(gap.components.attoseconds) / 1e18)))
-                try? await Task.sleep(for: gap)
+                await rest(for: gap)
             }
         }
 
@@ -797,11 +812,10 @@ final class MailQueue {
                 show(.awaitingBounces(until: until))
                 // A batch sent meanwhile cuts it short: it goes now.
                 while !isStopping, until.timeIntervalSinceNow > 0, nextUp == nil {
-                    try? await Task.sleep(for: .seconds(min(1, until.timeIntervalSinceNow)))
+                    await rest(for: .seconds(min(1, max(0, until.timeIntervalSinceNow))))
                 }
             }
-            // Pause, now, skips the check — and a batch with nothing left
-            // isn't left paused by it.
+            // Skipped — and a batch with nothing left isn't left paused by it.
             if !isStopping, let found = await checkBounces(since: startedAt) { bounced = (bounced ?? 0) + found }
             if batch(id)?.isPaused == true { update(id) { $0.isPaused = false } }
         }
@@ -824,8 +838,44 @@ final class MailQueue {
         guard let onBounceCheck else { return nil }
         // In the send history first, so a notice can be matched to them.
         await recordDeliveries()
+        guard !isStopping else { return nil }
         show(.checkingBounces)
-        return await onBounceCheck(since)
+        // Pause doesn't wait for Gmail to be read: the check carries on by
+        // itself, and what it finds still shows in Activity.
+        return await unlessStopped { await onBounceCheck(since) }
+    }
+
+    // MARK: - Waiting
+
+    /// Thrown out of a wait that Pause cut short.
+    private struct Stopped: Error {}
+
+    /// Wait for `work`, or for Pause, whichever is first: nil when it's
+    /// Pause. The work isn't cancelled; only the run stops waiting for it.
+    ///
+    /// A run only ever waits uninterrupted on a mail already handed to Gmail.
+    /// Everything else it waits on goes through here, so Pause acts at once.
+    private func unlessStopped<T>(_ work: @escaping () async -> T) async -> T? {
+        guard !isStopping else { return nil }
+        return await withCheckedContinuation { continuation in
+            var isOver = false
+            let finish = { (value: T?) in
+                guard !isOver else { return }
+                isOver = true
+                self.abandonWait = nil
+                continuation.resume(returning: value)
+            }
+            abandonWait = { finish(nil) }
+            Task { finish(await work()) }
+        }
+    }
+
+    private func stopWaiting() { abandonWait?() }
+
+    /// Wait `gap`. False when Pause cut it short.
+    @discardableResult
+    private func rest(for gap: Duration) async -> Bool {
+        await unlessStopped { try? await Task.sleep(for: gap) } != nil
     }
 
     private func show(_ step: Step) {
@@ -885,13 +935,13 @@ final class MailQueue {
         let settle = timing.searchSettle - Date.now.timeIntervalSince(since)
         if settle > 0 {
             show(.checkingSent(for: mail.displayName, until: .now.addingTimeInterval(settle)))
-            try await Task.sleep(for: .seconds(settle))
+            guard await rest(for: .seconds(settle)) else { throw Stopped() }
         }
         show(.checkingSent(for: mail.displayName, until: nil))
         if let found = try await verifier(mail.recipient, since) { return found }
         guard Date.now.timeIntervalSince(since) < timing.recheckWithin else { return nil }
         show(.checkingSent(for: mail.displayName, until: .now.addingTimeInterval(timing.recheck)))
-        try await Task.sleep(for: .seconds(timing.recheck))
+        guard await rest(for: .seconds(timing.recheck)) else { throw Stopped() }
         show(.checkingSent(for: mail.displayName, until: nil))
         return try await verifier(mail.recipient, since)
     }

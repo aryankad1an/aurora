@@ -3,8 +3,8 @@ import Foundation
 /// Where the text that writing help works on ends up. The model is told this
 /// before every request (`brief`), so it writes for that spot instead of
 /// guessing: a template going to many recruiters, one mail about to be sent,
-/// or the company line that drops into the middle of one. The sheet shows the
-/// same thing to the user (`facts`), so they know what the model was told.
+/// or the company line that drops into the middle of one. The sheet says the
+/// same to the user, in brief (`summary`).
 enum WritingPlace: Equatable {
     /// The message of a template, filled in for each recipient when it's sent.
     case template(subject: String)
@@ -41,15 +41,6 @@ enum WritingPlace: Equatable {
         }
     }
 
-    /// What accepting a change does, in the user's words.
-    var destination: String {
-        switch self {
-        case .template: "Accepting puts this in the template's message. Save the template to keep it."
-        case .mail: "Accepting puts this in the mail's message. Nothing is sent until you send it."
-        case .companyLine(let company, _, _): "Accepting puts this in your line for \(company). Save to keep it."
-        }
-    }
-
     // MARK: - For the model
 
     /// What the text is and where it goes, put ahead of every request. Written
@@ -64,6 +55,9 @@ enum WritingPlace: Equatable {
                 placeholder is filled in for the recipient, so the same message goes to many recruiters at \
                 different companies. Keep it right for all of them.
                 """
+            // The app shows them by name, so that's what an instruction calls them.
+            brief += "\nThe instruction may name a placeholder in words: "
+                + MailPlaceholder.allCases.map { "“\($0.shortLabel)” means \($0.token)" }.joined(separator: ", ") + "."
             if let line = Self.subjectLine(subject) { brief += "\n" + line }
             return brief
         case .mail(let subject, let recipient):
@@ -143,29 +137,5 @@ enum WritingPlace: Equatable {
             if let sector, !sector.isEmpty { title += " · \(sector)" }
             return ("building.2", "Company line", title)
         }
-    }
-
-    /// The rest of what the model is told, as short lines under `summary`.
-    func facts(hasProfile: Bool) -> [(systemImage: String, text: String)] {
-        var facts: [(String, String)] = []
-        switch self {
-        case .template(let subject):
-            if let subject = Self.shown(subject) { facts.append(("textformat", "Subject: \(subject)")) }
-            facts.append(("curlybraces", "Keeps placeholders such as {Receiver-Name}"))
-        case .mail(let subject, let recipient):
-            if !recipient.position.isEmpty { facts.append(("person.text.rectangle", recipient.position)) }
-            if let subject = Self.shown(subject) { facts.append(("textformat", "Subject: \(subject)")) }
-            if hasProfile { facts.append(("person.crop.circle", "Your profile, when you ask for a detail of yours")) }
-        case .companyLine(let company, _, let template):
-            if let template, Self.spot(in: template, company: company) != nil {
-                facts.append(("text.insert", "Where it sits in your template, to fit around it"))
-            }
-        }
-        return facts.map { (systemImage: $0.0, text: $0.1) }
-    }
-
-    private static func shown(_ subject: String) -> String? {
-        let trimmed = subject.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

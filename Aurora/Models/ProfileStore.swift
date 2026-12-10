@@ -2,14 +2,14 @@ import Foundation
 import Observation
 
 /// Holds the user's profile, stored in Supabase keyed by their Gmail address.
-/// Loaded on sign-in; saved explicitly (onboarding, or the Profile tab's Save).
+/// Loaded on sign-in; saved explicitly (onboarding, or Settings' Save).
 @Observable
 final class ProfileStore {
     var profile = Profile()
 
     private(set) var email: String?
     private(set) var isSaving = false
-    /// False until the first load finishes, so the UI can show a splash instead
+    /// False until the first load finishes, so the UI can show the launch title instead
     /// of briefly flashing the onboarding screen.
     private(set) var loaded = false
     /// True once a profile row exists for this user (onboarding complete).

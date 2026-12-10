@@ -130,7 +130,7 @@ final class WritingAssistant {
                     streamed = ""
                 }
             }
-            failure = "That change would have altered a placeholder such as {Receiver-Name}, so it wasn't applied. Try again."
+            failure = "That change would have altered a placeholder, so it wasn't applied. Try again."
             return nil
         } catch let error as ShortcutsWriter.Failure {
             failure = error.message

@@ -236,7 +236,7 @@ struct SentMail {
 /// One entry in the Activity feed: a single mail the user sent, with the
 /// contact, company name, and that send's subject/body/date. One per send (so
 /// repeat sends to the same contact are separate rows). Built from the send
-/// history directly, so it stays visible even after the company leaves Home.
+/// history directly, so it stays visible even after the company stops being a favourite.
 struct ActivityEntry: Identifiable {
     let id: String        // the send's id (unique per send)
     let company: String
@@ -275,7 +275,7 @@ struct Job: Identifiable, Decodable {
     var careersURL: String?
     var careersSource: String?
     /// A square PNG the company's own site offers as its icon. Shown in place of
-    /// the monogram wherever the company appears.
+    /// the symbol wherever the company appears.
     var logoURL: String?
     /// Whether the company is known to hire freshers — every company in the
     /// ledger is. What the Companies filter's Freshers scope shows.
@@ -449,7 +449,7 @@ struct Job: Identifiable, Decodable {
     /// Whether this company answers a search box. Matching runs over the people
     /// inside as well as the company itself, so a half-remembered contact's name
     /// finds the company you'd have to have remembered to find them — the same
-    /// predicate on Home and in the catalog, so a query that works on one screen
+    /// predicate for favourites and the catalog, so a query that works on one screen
     /// works on the other.
     ///
     /// `query` is expected to be already trimmed; an empty one matches nothing,

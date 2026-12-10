@@ -1,15 +1,12 @@
 import SwiftUI
 
-/// Add or edit a mail template.
+/// Add or edit a mail template: a blank page with its name, its subject and
+/// the mail, and nothing else.
 ///
-/// The editor is built around one idea: a template is never wrong on its own —
-/// it's wrong against *your* profile and *your* contacts, and you only find out
-/// after the mail has gone to a hundred contacts. So the two halves of the
-/// screen answer that directly. **Write** is a full-height composer with the
-/// placeholder chips on the keyboard, where a status strip flags tokens that
-/// aren't real, tokens your profile can't fill, and tokens your contacts are
-/// missing. **Preview** renders the mail against a real contact, marking every
-/// substitution — and every hole a substitution leaves behind.
+/// A template is never wrong on its own. It's wrong against *your* profile and
+/// *your* contacts, and that shows only after the mail has gone to a hundred
+/// people. So the page counts what's off at its foot, and the eye shows the
+/// mail as a real person would get it, with every gap marked.
 struct TemplateEditorView: View {
     let existing: MailTemplate?
     let onSave: (MailTemplate) -> Void
@@ -23,28 +20,31 @@ struct TemplateEditorView: View {
     @State private var name: String
     @State private var subject: String
     @State private var content: String
-    @State private var contentSelection: TextSelection?
-    @State private var subjectSelection: TextSelection?
-    @State private var mode: Mode = .write
+    @State private var typist = TemplateTypist()
+    @State private var isPreviewing = false
     @State private var showingIssues = false
     /// Every contact in the catalog with their company, gathered once when the
-    /// editor opens: Preview's random sample draws from it and the checks count
-    /// against it. Rebuilt on each keystroke — several times per keystroke — it
-    /// was the slowest thing on the screen.
+    /// editor opens: the preview's random pick draws from it and the checks
+    /// count against it.
     @State private var catalog: [(contact: Contact, company: String)] = []
     @State private var coverage = RecipientCoverage.none
-    /// The contact Preview renders for, once one has been picked.
+    /// The contact the preview is for, once one has been picked.
     @State private var pickedSample: (contact: Contact, company: String)?
     @State private var confirmingTestSend = false
-    @State private var confirmingSaveWithErrors = false
+    @State private var confirmingSave = false
     /// Bumped when an approved AI change lands in the message, to ring it in colour.
     @State private var aiFlash = 0
-    @State private var testSendResult: String?
+    @State private var testResult: TestResult?
     @State private var isTestSending = false
-    @FocusState private var focus: Field?
+    @State private var editingLine = false
+    @FocusState private var isNaming: Bool
+    /// Which of the two parts has the keyboard.
+    @State private var writing: TemplatePart?
 
-    private enum Mode: Hashable { case write, preview }
-    private enum Field: Hashable { case name, subject, content }
+    private struct TestResult {
+        let message: String
+        let isGood: Bool
+    }
 
     init(existing: MailTemplate?, onSave: @escaping (MailTemplate) -> Void) {
         self.existing = existing
@@ -62,24 +62,14 @@ struct TemplateEditorView: View {
     }
 
     private var isValid: Bool {
-        !name.trimmingCharacters(in: .whitespaces).isEmpty
-            && !subject.trimmingCharacters(in: .whitespaces).isEmpty
-            && !content.trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
-    // MARK: - Diagnostics
-
-    /// Run once per render, and handed to everything that shows a part of it.
-    private func diagnose() -> [TemplateFinding] {
-        TemplateDiagnostics.analyze(subject: subject, content: content,
-                                    profile: profileStore.profile, recipients: coverage)
+        ![name, subject, content].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     // MARK: - Preview subject
 
     /// A stand-in when the account has no contacts yet, so Preview is never a
-    /// blank screen — you can still see the shape of the mail before your first
-    /// company is tracked.
+    /// blank screen — you can still see the shape of the mail before anyone is
+    /// on file.
     private static let demoContact = (
         contact: Contact(id: "preview-demo", email: "priya.raghavan@example.com",
                          name: "Priya Raghavan", position: "University Recruiter"),
@@ -97,55 +87,64 @@ struct TemplateEditorView: View {
     }
 
     var body: some View {
-        let findings = diagnose()
+        let findings = TemplateDiagnostics.analyze(subject: subject, content: content,
+                                                   profile: profileStore.profile, recipients: coverage)
         let errorCount = findings.count { $0.severity == .error }
         NavigationStack {
-            VStack(spacing: 0) {
-                // While the message is being written, everything above it steps
-                // aside so the editor has the screen above the keyboard.
-                if !isWritingMessage {
-                    modePicker
-                    Divider()
-                    statusStrip(findings, errorCount: errorCount)
-                }
-
-                switch mode {
-                case .write: writePane
-                case .preview: previewPane
+            Group {
+                if isPreviewing {
+                    previewPage
+                        .transition(.move(edge: .trailing))
+                } else {
+                    writingPage
+                        .safeAreaInset(edge: .bottom, spacing: 0) { foot(findings, errorCount: errorCount) }
+                        .transition(.move(edge: .leading))
                 }
             }
             .paperScreen()
-            .navigationTitle(existing == nil ? "New Template" : "Edit Template")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbarContent(errorCount: errorCount) }
-            .confirmAlert("Send a test to yourself?",
-                          message: "One real mail goes to \(gmail.connectedEmail ?? "your inbox"), written as \(sample.contact.displayName) would get it.",
-                          confirmLabel: "Send Test",
-                          isPresented: $confirmingTestSend) { Task { await sendTest() } }
-            .alert("Save with \(errorCount) unresolved \(errorCount == 1 ? "issue" : "issues")?",
-                   isPresented: $confirmingSaveWithErrors) {
-                Button("Keep Editing", role: .cancel) { showingIssues = true }
-                Button("Save Anyway") { commit() }
-            } message: {
-                Text("Text that isn't a real placeholder is sent to contacts exactly as written.")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(isPreviewing ? "Edit" : "Preview", systemImage: isPreviewing ? "pencil" : "eye") {
+                        Haptics.select()
+                        putAwayKeyboard()
+                        withAnimation(.smooth(duration: 0.35).paced) { isPreviewing.toggle() }
+                    }
+                    .contentTransition(.symbolEffect(.replace))
+                    .disabled(subject.isEmpty && content.isEmpty)
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save(errorCount: errorCount) }
+                        .disabled(!isValid)
+                }
             }
-            .discardableEdits(hasChanges, message: "What you've written in this template won't be saved.")
-            .messageAlert("Test Mail", message: testSendResult) { testSendResult = nil }
-            // A test send goes out to Gmail and back; the result lands after the
-            // user has stopped watching the button.
-            .sensoryFeedback(trigger: testSendResult != nil) { _, landed in
+            .confirmAlert("Send yourself a test?",
+                          message: "As \(sample.contact.displayName) would get it.",
+                          confirmLabel: "Send",
+                          isPresented: $confirmingTestSend) { Task { await sendTest() } }
+            .confirmAlert("Save with \(errorCount) \(errorCount == 1 ? "problem" : "problems")?",
+                          message: "It would go out exactly as written.",
+                          confirmLabel: "Save Anyway", cancelLabel: "Keep Editing",
+                          isPresented: $confirmingSave, onConfirm: commit)
+            .discardableEdits(hasChanges)
+            .messageAlert(testResult?.isGood == true ? "Test sent" : "Couldn't send the test",
+                          message: testResult?.message,
+                          tone: testResult?.isGood == true ? .good : .problem) { testResult = nil }
+            // The result lands after the eye has left the button.
+            .sensoryFeedback(trigger: testResult != nil) { _, landed in
                 landed ? .success : nil
             }
-            // Preview re-renders whenever the sample or the text changes, and the
-            // pane it swaps into is a different height.
-            .animation(Theme.Motion.bouncy, value: mode)
-            .animation(Theme.Motion.bouncy, value: showingIssues)
-            .animation(Theme.Motion.snappy, value: isWritingMessage)
+            .sheet(isPresented: $showingIssues) { IssuesSheet(findings: findings, onFix: replace) }
+            .sheet(isPresented: $editingLine) {
+                PersonalisedLineSheet(company: sample.company,
+                                      sector: jobStore.allCompanies.first { $0.company == sample.company }?.sector)
+            }
             .onAppear(perform: gatherCatalog)
         }
     }
 
-    /// Take the catalog in once, and start Preview on someone from Home — the
+    /// Take the catalog in once, and start Preview on a favourite — the
     /// people this template is most likely about to go to.
     private func gatherCatalog() {
         guard catalog.isEmpty else { return }
@@ -162,284 +161,195 @@ struct TemplateEditorView: View {
         }
     }
 
-    private var modePicker: some View {
-        SegmentedSelector(segments: [
-            (Mode.write, "Write"),
-            (Mode.preview, "Preview")
-        ], selection: $mode)
-            .padding(.horizontal)
-            .padding(.bottom, 10)
-    }
+    // MARK: - Writing
 
-    @ToolbarContentBuilder
-    private func toolbarContent(errorCount: Int) -> some ToolbarContent {
-        // Cancel (from `discardableEdits`) and Save are the only bar items: with a third, the glass pills
-        // squeeze the title until "Edit Template" truncates to "Edit Tem…". The
-        // test send moved into Preview, where it reads better anyway — you look
-        // at the render, then mail it to yourself.
-        ToolbarItem(placement: .confirmationAction) {
-            Button("Save") {
-                if errorCount > 0 {
-                    // Saving over unresolved issues opens a dialog rather than a
-                    // save, and it should feel like a stop rather than a commit.
-                    Haptics.warning()
-                    confirmingSaveWithErrors = true
-                } else {
-                    Haptics.success()
-                    commit()
-                }
-            }
-            .disabled(!isValid)
-        }
-    }
-
-    /// The message has the keyboard: the screen gives the editor all the room.
-    private var isWritingMessage: Bool { mode == .write && focus == .content }
-
-    // MARK: - Write
-
-    private var writePane: some View {
-        VStack(spacing: 0) {
-            if !isWritingMessage {
-                VStack(spacing: 0) {
-                    fieldRow("Name") {
-                        TextField("e.g. Cold Outreach", text: $name)
-                            .focused($focus, equals: .name)
+    private var writingPage: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // The name steps aside while the mail is being written: the keyboard
+            // leaves little room as it is.
+            if writing != .content {
+                TextField("Name", text: $name, axis: .vertical)
+                    .focused($isNaming)
+                    .displayFont(30, weight: .bold, relativeTo: .largeTitle)
+                    .lineLimit(1...2)
+                    .onChange(of: name) { _, now in
+                        // Wraps like a heading, but holds one line.
+                        guard now.contains("\n") else { return }
+                        name = now.replacingOccurrences(of: "\n", with: "")
+                        writing = .subject
                     }
-                    Divider().padding(.leading, 14)
-                    fieldRow("Subject") {
-                        // Vertical axis so a long subject wraps instead of scrolling
-                        // out of sight — a mail's subject carries the credentials
-                        // and you need to read all of it while editing.
-                        TextField("Subject", text: $subject, selection: $subjectSelection,
-                                  axis: .vertical)
-                            .focused($focus, equals: .subject)
-                            .lineLimit(1...4)
-                            // Held at its full height: with the keyboard up the message
-                            // below wanted the room, and squeezed the subject to one
-                            // line that had to be scrolled.
-                            .fixedSize(horizontal: false, vertical: true)
-                            .writingToolsBehavior(.disabled)
-                    }
-                }
-                .panel()
-                .padding(.horizontal)
-                .padding(.top, 12)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.bottom, 14)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
+            TemplateField(part: .subject, text: $subject, focus: $writing, typist: typist,
+                          maxLines: writing == .content ? 2 : 4)
+                .fixedSize(horizontal: false, vertical: true)
+                .overlay(alignment: .topLeading) { prompt("Subject", isShown: subject.isEmpty) }
+                .padding(.bottom, 6)
+            Color.hairline.frame(height: 1)
 
-            HStack {
-                Text("Message")
-                    .font(.caption2.weight(.semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.5)
-                    .foregroundStyle(.inkMuted)
-                Spacer()
-                // Writing help on the message; what it changes comes up for review
-                // before it's kept.
-                WritingAssistButton(text: $content, place: .template(subject: subject)) { aiFlash += 1 }
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.tint)
-            }
-            .padding(.horizontal, 17)
-            .padding(.top, 10)
-
-            TextEditor(text: $content, selection: $contentSelection)
-                .focused($focus, equals: .content)
-                .writingToolsBehavior(.disabled)
-                .font(.body)
-                .scrollContentBackground(.hidden)
-                .padding(.horizontal, 12)
-                .overlay(alignment: .topLeading) {
-                    if content.isEmpty {
-                        Text("Write your mail. Tap a placeholder above the keyboard to drop in a name, company, or your resume link.")
-                            .font(.body)
-                            .foregroundStyle(.inkFaint)
-                            .padding(.horizontal, 17)
-                            .padding(.top, 8)
-                            .allowsHitTesting(false)
-                    }
-                }
+            TemplateField(part: .content, text: $content, focus: $writing, typist: typist)
+                .overlay(alignment: .topLeading) { prompt("Write your mail", isShown: content.isEmpty) }
+                .padding(.top, 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .aiAppliedFlash(trigger: aiFlash, cornerRadius: 14,
-                                inset: EdgeInsets(top: 0, leading: 6, bottom: 12, trailing: 6))
+                                inset: EdgeInsets(top: 2, leading: -10, bottom: 2, trailing: -10))
         }
-        // The placeholder chips ride on top of the keyboard on a solid bar of
-        // their own: the system's keyboard toolbar is see-through glass, and the
-        // message showing through it made the chips hard to read.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if focus == .subject || focus == .content {
-                placeholderBar
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+        .padding(.horizontal, Theme.Space.gutter)
+        .padding(.top, 4)
+        .animation(Theme.Motion.snappy, value: writing == .content)
+    }
+
+    @ViewBuilder
+    private func prompt(_ words: String, isShown: Bool) -> some View {
+        if isShown {
+            Text(words)
+                .foregroundStyle(.inkFaint)
+                .padding(.top, 8)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
-    /// Label above the field rather than beside it. A side label needs a fixed
-    /// column, which both steals width from the value and breaks down at larger
-    /// Dynamic Type sizes; stacked, the value always gets the full card width and
-    /// nothing has to truncate.
-    private func fieldRow<Content: View>(_ label: String,
-                                         @ViewBuilder field: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.caption2.weight(.semibold))
-                .textCase(.uppercase)
-                .tracking(0.5)
-                .foregroundStyle(.inkMuted)
-            field()
-                .font(.subheadline)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+    private func putAwayKeyboard() {
+        isNaming = false
+        writing = nil
     }
 
-    /// The placeholder chips, on a solid bar just above the keyboard.
-    private var placeholderBar: some View {
-        HStack(spacing: 0) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(MailPlaceholder.allCases) { placeholder in
-                        Button {
-                            // A placeholder lands in text the user can't see the
-                            // caret of while the keyboard is up, so the knock is
-                            // the confirmation that it went in.
-                            Haptics.tap()
-                            insert(placeholder.token)
-                        } label: {
-                            Group {
-                                if placeholder == .companyPersonalised {
-                                    Label(placeholder.shortLabel, systemImage: "sparkles")
-                                } else {
-                                    Text(placeholder.shortLabel)
-                                }
-                            }
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 34)
-                                .background(Color.clay.opacity(0.22), in: Capsule())
-                                .overlay { Capsule().strokeBorder(Color.clay.opacity(0.55), lineWidth: 1) }
-                                .foregroundStyle(Color.ink)
+    /// What's off, and the writing help. While typing, the placeholders ride
+    /// above them.
+    private func foot(_ findings: [TemplateFinding], errorCount: Int) -> some View {
+        let isTyping = writing != nil
+        return VStack(spacing: 0) {
+            if isTyping { placeholders }
+            HStack(spacing: 10) {
+                if !findings.isEmpty {
+                    Button {
+                        Haptics.tap()
+                        putAwayKeyboard()
+                        showingIssues = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.circle")
+                            Text("\(findings.count) to check")
+                                .contentTransition(.numericText())
                         }
-                        .buttonStyle(BouncyPress(scale: 0.9))
-                        .accessibilityLabel("Insert \(placeholder.shortLabel)")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(errorCount > 0 ? Color.danger : Color.kraft)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(findings.count) to check")
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            }
-            .scrollIndicators(.hidden)
 
-            Button("Done") { focus = nil }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.clay)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
+                Spacer(minLength: 0)
+
+                // What the writing help changes comes up for review before it's kept.
+                WritingAssistButton(text: $content, place: .template(subject: subject)) { aiFlash += 1 }
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.inkMuted)
+                    .frame(minWidth: 36, minHeight: 40)
+
+                if isTyping {
+                    Button("Done", systemImage: "keyboard.chevron.compact.down") { putAwayKeyboard() }
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.inkMuted)
+                        .frame(minWidth: 36, minHeight: 40)
+                }
+            }
+            .padding(.horizontal, Theme.Space.gutter)
         }
-        .background(Color.paperSunken)
-        .overlay(alignment: .top) { Divider() }
+        .padding(.vertical, 4)
+        // Solid: the mail scrolling by underneath would make it hard to read.
+        .background(Color.paper)
+        .animation(Theme.Motion.snappy, value: findings.count)
+    }
+
+    private var placeholders: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(MailPlaceholder.allCases) { placeholder in
+                    Button {
+                        // The knock says it went in, wherever the caret is.
+                        Haptics.tap()
+                        typist.insert(placeholder)
+                    } label: {
+                        Text(placeholder.shortLabel)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .padding(.horizontal, 13)
+                            .frame(minHeight: 36)
+                            .background(PlaceholderChip.tint(placeholder).opacity(0.16), in: .capsule)
+                            .foregroundStyle(PlaceholderChip.tint(placeholder))
+                    }
+                    .buttonStyle(BouncyPress(scale: 0.9))
+                    .accessibilityLabel("Insert \(placeholder.shortLabel)")
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .contentMargins(.horizontal, Theme.Space.gutter, for: .scrollContent)
+        .padding(.top, 4)
     }
 
     // MARK: - Preview
 
-    private var previewPane: some View {
+    private var previewPage: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 0) {
                 samplePicker
-
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        MonogramAvatar(text: sample.contact.displayName,
-                                       size: Theme.Avatar.small)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(sample.contact.displayName)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                            Text(sample.contact.email)
-                                .font(.caption)
-                                .foregroundStyle(.inkMuted)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("SUBJECT")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.inkMuted)
-                        Text(rendered(subject))
-                            .font(.subheadline.weight(.semibold))
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("MESSAGE")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.inkMuted)
-                        Text(rendered(content))
-                            .font(.callout)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                    .padding(.bottom, 22)
+                if (subject + content).contains(MailPlaceholder.companyPersonalised.token), !catalog.isEmpty {
+                    PersonalisedLineCard(company: sample.company) { editingLine = true }
+                        .padding(.bottom, 22)
                 }
-                .padding()
-                .panel(radius: Theme.Radius.hero)
-
-                legend
-                testSendButton
+                Text(rendered(subject))
+                    .displayFont(22)
+                    .padding(.bottom, 14)
+                Color.hairline.frame(height: 1)
+                Text(rendered(content))
+                    .font(.body)
+                    .lineSpacing(3)
+                    .padding(.top, 16)
             }
-            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .padding(.horizontal, Theme.Space.gutter)
+            .padding(.vertical, 8)
+        }
+        .paperBottomEdge()
+        .safeAreaInset(edge: .bottom) {
+            // Without Gmail there's nowhere to send one.
+            if gmail.isConnected {
+                Button {
+                    Haptics.press()
+                    confirmingTestSend = true
+                } label: {
+                    HStack(spacing: 8) {
+                        if isTestSending { ProgressView().controlSize(.small) }
+                        Text(isTestSending ? "Sending…" : "Send yourself a test")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 10)
+                }
+                .secondaryButton()
+                .controlSize(.large)
+                .disabled(!isValid || isTestSending)
+                .padding(.bottom, 8)
+            }
         }
     }
 
-    /// Moved here from the toolbar: it belongs beside the thing it sends, and it
-    /// keeps the nav bar down to two items so the title has room.
-    @ViewBuilder
-    private var testSendButton: some View {
-        VStack(spacing: 6) {
-            Button {
-                Haptics.press()
-                confirmingTestSend = true
-            } label: {
-                HStack(spacing: 6) {
-                    if isTestSending {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "paperplane.fill")
-                    }
-                    Text(isTestSending ? "Sending…" : "Send a test to myself")
-                }
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-            }
-            .secondaryButton()
-            .controlSize(.large)
-            .disabled(!gmail.isConnected || !isValid || isTestSending)
-
-            Text(gmail.isConnected
-                 ? "Goes to your own inbox — the only way to see how it really lands."
-                 : "Connect Gmail in Settings to send a test.")
-                .font(.caption2)
-                .foregroundStyle(.inkMuted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-        }
-        .padding(.top, 4)
-    }
-
-    /// People from Home, company by company — the ones a template is written
-    /// for — and a Random pick from the whole catalog, which is the quick way to
-    /// meet the rows with gaps. It used to list every contact in the catalog in
-    /// one flat menu, hundreds deep.
+    /// Who the preview is for: people at favourites, company by company, and
+    /// a random pick from everyone, the quick way to meet the ones with gaps.
     private var samplePicker: some View {
         Menu {
             Button("Random Contact", systemImage: "shuffle") {
                 Haptics.select()
                 pickedSample = catalog.randomElement()
             }
-            Section("On Home") {
+            Section("Favourites") {
                 // A submenu per company keeps the menu one line per company,
                 // however many people each has on file.
                 ForEach(jobStore.jobs.filter { !$0.validContacts.isEmpty }.prefix(25)) { job in
@@ -454,47 +364,23 @@ struct TemplateEditorView: View {
                 }
             }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "person.crop.circle")
-                // Two lines rather than one: contact names run long, and at
-                // larger text sizes a single line clips the very name it's
-                // telling you about.
-                Text("Previewing as \(sample.contact.displayName)")
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                HaloMark(text: sample.contact.displayName, size: Theme.Avatar.small)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(sample.contact.displayName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.ink)
+                    Text(sample.company)
+                        .font(.caption)
+                        .foregroundStyle(.inkMuted)
+                }
+                .multilineTextAlignment(.leading)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.inkFaint)
             }
-            .font(.subheadline.weight(.medium))
         }
         .disabled(catalog.isEmpty)
-    }
-
-    /// Side by side when there's room, stacked when there isn't — at larger text
-    /// sizes the two labels can't share a line, and truncating a legend defeats
-    /// the point of having one.
-    private var legend: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 14) {
-                legendItem(color: .clay, text: "Filled in")
-                legendItem(color: .danger, text: "Blank or not a placeholder")
-                Spacer(minLength: 0)
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                legendItem(color: .clay, text: "Filled in")
-                legendItem(color: .danger, text: "Blank or not a placeholder")
-            }
-        }
-        .font(.caption2)
-        .foregroundStyle(.inkMuted)
-    }
-
-    private func legendItem(color: Color, text: String) -> some View {
-        HStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: 3).fill(color.opacity(0.3)).frame(width: 14, height: 10)
-            Text(text).fixedSize(horizontal: false, vertical: true)
-        }
     }
 
     /// Render a template string the way the contact will receive it, but with
@@ -549,135 +435,23 @@ struct TemplateEditorView: View {
         return chunk
     }
 
-    // MARK: - Status strip
-
-    /// Sits directly under the mode picker, and only when there's something wrong
-    /// — a clean template says nothing rather than spending a row to say so. It
-    /// expands downward in place instead of opening a modal over the text you'd
-    /// need to edit to fix the problem.
-    @ViewBuilder
-    private func statusStrip(_ findings: [TemplateFinding], errorCount: Int) -> some View {
-        if !findings.isEmpty {
-            VStack(spacing: 0) {
-                Button {
-                    Haptics.tap()
-                    withAnimation(Theme.Motion.bouncy) { showingIssues.toggle() }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: errorCount > 0 ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(errorCount > 0 ? Color.danger : Color.kraft)
-                        Text("\(findings.count) \(findings.count == 1 ? "issue" : "issues") to check")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.ink)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.inkMuted)
-                            .rotationEffect(.degrees(showingIssues ? 180 : 0))
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if showingIssues {
-                    Divider()
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(findings) { finding in
-                                findingRow(finding)
-                                if finding.id != findings.last?.id {
-                                    Divider().padding(.leading, 44)
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 210)
-                    .background(Color.paperRaised)
-                }
-
-                Divider()
-            }
-            .background(Color.paperRaised)
-            .overlay(alignment: .top) { Divider().overlay(Color.hairline) }
-        }
-    }
-
-    private func findingRow(_ finding: TemplateFinding) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: finding.severity == .error
-                  ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
-                .font(.footnote)
-                .foregroundStyle(finding.severity == .error ? Color.danger : Color.kraft)
-                .padding(.top, 2)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(finding.title)
-                    .font(.subheadline.weight(.semibold))
-                Text(finding.detail)
-                    .font(.caption)
-                    .foregroundStyle(.inkMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 4)
-
-            if let token = finding.token, let suggestion = finding.suggestion {
-                Button("Fix") { replace(token, with: suggestion) }
-                    .font(.caption.weight(.semibold))
-                    .primaryButton()
-                    .controlSize(.small)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-
     // MARK: - Editing
-
-    /// Insert a token at the caret of whichever field is focused. Both fields go
-    /// through the same path, so the subject no longer appends blindly to the end
-    /// while the body inserts properly.
-    private func insert(_ token: String) {
-        switch focus {
-        case .subject:
-            subject = inserting(token, into: subject, at: subjectSelection)
-            subjectSelection = caret(after: token, in: subject, from: subjectSelection)
-        case .content:
-            content = inserting(token, into: content, at: contentSelection)
-            contentSelection = caret(after: token, in: content, from: contentSelection)
-        default:
-            break
-        }
-    }
-
-    private func inserting(_ token: String, into text: String, at selection: TextSelection?) -> String {
-        guard let selection, case .selection(let range) = selection.indices else {
-            return text + token
-        }
-        var copy = text
-        copy.replaceSubrange(range, with: token)
-        return copy
-    }
-
-    /// Where the caret should land after an insert: just past the token that was
-    /// dropped in, so you can keep typing.
-    private func caret(after token: String, in text: String, from selection: TextSelection?) -> TextSelection? {
-        guard let selection, case .selection(let range) = selection.indices else { return nil }
-        // `range` indexes the pre-edit string; its offset is still valid because
-        // everything before the insertion point is unchanged.
-        let offset = min(text.distance(from: text.startIndex, to: range.lowerBound) + token.count,
-                         text.count)
-        guard let position = text.index(text.startIndex, offsetBy: offset, limitedBy: text.endIndex) else {
-            return nil
-        }
-        return TextSelection(range: position..<position)
-    }
 
     private func replace(_ token: String, with suggestion: String) {
         subject = subject.replacingOccurrences(of: token, with: suggestion)
         content = content.replacingOccurrences(of: token, with: suggestion)
+    }
+
+    /// Text that isn't a real placeholder goes out as written, so a template
+    /// with some in it asks first.
+    private func save(errorCount: Int) {
+        guard errorCount > 0 else {
+            Haptics.success()
+            return commit()
+        }
+        Haptics.warning()
+        putAwayKeyboard()
+        confirmingSave = true
     }
 
     private func commit() {
@@ -706,10 +480,61 @@ struct TemplateEditorView: View {
                 body: context.fill(content),
                 fromName: profileStore.profile.name
             )
-            testSendResult = "Sent to \(address). Open it on your phone to see exactly what a contact gets."
+            testResult = TestResult(message: "It's in \(address).", isGood: true)
         } catch {
-            testSendResult = error.localizedDescription
+            testResult = TestResult(message: error.localizedDescription, isGood: false)
         }
+    }
+}
+
+/// What's off about a template, each with its fix where there is one.
+private struct IssuesSheet: View {
+    let findings: [TemplateFinding]
+    let onFix: (String, String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    ForEach(findings) { finding in
+                        HStack(alignment: .top, spacing: 14) {
+                            Circle()
+                                .fill(finding.severity == .error ? Color.danger : Color.kraft)
+                                .frame(width: 8, height: 8)
+                                .padding(.top, 7)
+                            VStack(alignment: .leading, spacing: 3) {
+                                ChipText(finding.title, weight: .medium)
+                                ChipText(finding.detail, style: .subheadline)
+                                    .lineSpacing(3)
+                                    .foregroundStyle(.inkMuted)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            if let token = finding.token, let suggestion = finding.suggestion {
+                                Button("Fix") {
+                                    Haptics.success()
+                                    withAnimation(Theme.Motion.snappy) { onFix(token, suggestion) }
+                                }
+                                .secondaryButton()
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, Theme.Space.gutter)
+                .padding(.vertical, 12)
+            }
+            .paperScreen()
+            .navigationTitle("To check")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .onChange(of: findings.isEmpty) { _, isEmpty in if isEmpty { dismiss() } }
     }
 }
 

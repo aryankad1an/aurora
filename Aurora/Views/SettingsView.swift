@@ -1,19 +1,13 @@
 import SwiftUI
 
-/// The Settings tab: who you are (with Edit Profile), how the app looks, and
-/// the Gmail connection.
-///
-/// It replaced the Profile tab, which was a read-only copy of the onboarding
-/// form with a pencil on it. The profile is still one tap away — the bar's
-/// verb, and the button under your name — but the tab now holds the things you
-/// set rather than a page you read.
+/// Settings: who you are, the Gmail connection when it needs mending, and the
+/// few things there are to set.
 struct SettingsView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(ProfileStore.self) private var store
     @Environment(JobStore.self) private var jobStore
     @Environment(GmailAuthStore.self) private var gmail
     @Environment(ReplySync.self) private var replySync
-    @Environment(VaultStore.self) private var vaults
 
     @State private var isEditingProfile = false
     @State private var isReconnecting = false
@@ -28,26 +22,29 @@ struct SettingsView: View {
         NavigationStack {
             PaperForm {
                 accountSection
-                if gmail.isConnected { gmailSection }
-                sharingSection
-                dataSection
-                helpSection
-                aboutSection
-            }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.large)
-            .topBarActions(
-                TopBarPrimary(title: "Edit Profile", systemImage: "pencil") { isEditingProfile = true }
-            ) {
-                if replySync.needsReconnect {
-                    Button { reconnect() } label: {
-                        Label("Reconnect Gmail", systemImage: "arrow.trianglehead.clockwise")
+                if replySync.needsReconnect { reconnectSection }
+                Section {
+                    NavigationLink { SharingSettingsView() } label: { row("Sharing & Keys", "lock.shield") }
+                    NavigationLink { AnimationSettingsView() } label: { row("Animation", "slowmo") }
+                    button("Export Data", "square.and.arrow.down") { isExporting = true }
+                    button("Writing Shortcut", "sparkles") {
+                        shortcutTest = ShortcutTest()
+                        isShowingShortcutHelp = true
                     }
-                    .disabled(isReconnecting)
-                    Divider()
                 }
-                Button(role: .destructive) { confirmingSignOut = true } label: {
-                    Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                Section {
+                    Button(role: .destructive) { confirmingSignOut = true } label: {
+                        Text("Sign Out").foregroundStyle(Color.danger)
+                    }
+                } footer: {
+                    Text(Self.version)
+                }
+            }
+            .tabTitle(.settings)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Edit Profile", systemImage: "pencil") { isEditingProfile = true }
+                        .tint(.ink)
                 }
             }
             .sheet(isPresented: $isEditingProfile) {
@@ -62,7 +59,7 @@ struct SettingsView: View {
             // Signing out drops the Gmail connection, and getting it back means
             // the whole Google sign-in again — so it asks, as Settings does.
             .confirmAlert("Sign out of Gmail?",
-                          message: "You'll need to sign in again to send or track mail. Nothing you've saved is deleted, and your keys stay in iCloud Keychain.",
+                          message: "Nothing you've saved is deleted.",
                           confirmLabel: "Sign Out", role: .destructive,
                           isPresented: $confirmingSignOut) { signOut() }
         }
@@ -82,7 +79,7 @@ struct SettingsView: View {
             // text ran to six lines against a 60-point circle.
             (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                                           : AnyLayout(HStackLayout(spacing: 14))) {
-                MonogramAvatar(text: name.isEmpty ? (gmail.connectedEmail ?? "?") : name, size: 60)
+                HaloMark(text: name.isEmpty ? (gmail.connectedEmail ?? "?") : name, size: 60)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name.isEmpty ? "Add your name" : name)
                         .displayFont(22)
@@ -107,156 +104,64 @@ struct SettingsView: View {
             }
             .padding(.vertical, 4)
 
-            Button {
-                Haptics.tap()
-                isEditingProfile = true
-            } label: {
-                Label("Edit Profile", systemImage: "person.text.rectangle")
-            }
+            .contentShape(.rect)
+            .onTapGesture { isEditingProfile = true }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Edits your profile")
         } footer: {
             if profile.resumeLink.isEmpty {
-                Text("Add your resume link in Edit Profile — templates using {Resume-Link} send with a blank space until you do.")
+                Text("No resume link yet: {Resume-Link} sends blank.")
             }
         }
     }
 
     // MARK: - Gmail
 
-    /// The connected account, plus the one repair this app can need: a token
-    /// minted before reply tracking existed has no permission to read mail, and
-    /// only a fresh consent can grant it. Reconnecting keeps the same account and
-    /// the same data — it just re-runs the Google sheet.
-    @ViewBuilder
-    private var gmailSection: some View {
+    /// The one repair this app can need: a sign-in that expired, or one that
+    /// can't read mail, which only a fresh consent can grant. Reconnecting
+    /// keeps the same account and the same data.
+    private var reconnectSection: some View {
         Section {
-            LabeledContent("Account", value: gmail.connectedEmail ?? "")
-
-            if replySync.needsReconnect {
-                Label {
-                    Text("Gmail needs you to sign in again — the sign-in expired, or predates reply tracking.")
-                        .font(.footnote)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.statusInvalid)
-                }
-
-                Button { reconnect() } label: {
+            Button { reconnect() } label: {
+                HStack {
+                    row("Reconnect Gmail", "exclamationmark.triangle.fill", tint: .statusInvalid)
                     if isReconnecting {
+                        Spacer()
                         ProgressView()
-                    } else {
-                        Label("Reconnect Gmail", systemImage: "arrow.trianglehead.clockwise")
                     }
                 }
-                .disabled(isReconnecting)
             }
-
-            Button("Sign Out", role: .destructive) { confirmingSignOut = true }
-        } header: {
-            Label("Gmail", systemImage: "envelope.fill")
+            .disabled(isReconnecting)
         } footer: {
-            Text(replySync.needsReconnect
-                 ? "Reconnecting signs in to the same account again. Nothing is deleted."
-                 : "Used to send your mails and to check which ones were answered.")
+            Text("Replies can't be read until you sign in to Gmail again.")
         }
     }
 
-    // MARK: - Sharing
+    // MARK: - Rows
 
-    /// This account's code and keys, and the codes it imports.
-    private var sharingSection: some View {
-        Section {
-            NavigationLink {
-                SharingSettingsView()
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "lock.shield")
-                        .foregroundStyle(Color.clay)
-                        .frame(minWidth: 24)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Sharing & Keys")
-                            .foregroundStyle(.ink)
-                        Text(vaults.ownVault.map { "Your code is \($0.code)" } ?? "Your code, private key and imports")
-                            .font(.caption)
-                            .foregroundStyle(.inkMuted)
-                    }
-                }
-            }
-        } header: {
-            Text("Private Contacts")
+    private func row(_ title: String, _ systemImage: String, tint: Color = .inkMuted) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: systemImage)
+                .foregroundStyle(tint)
+                .frame(minWidth: 24)
+            Text(title).foregroundStyle(.ink)
         }
+        .padding(.vertical, 4)
     }
 
-    // MARK: - Data
-
-    private var dataSection: some View {
-        Section {
-            Button {
-                Haptics.tap()
-                isExporting = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "square.and.arrow.down.on.square")
-                        .foregroundStyle(Color.clay)
-                        .frame(minWidth: 24)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Export Data")
-                            .foregroundStyle(.ink)
-                        Text("Save everything to Files, as JSON or spreadsheets")
-                            .font(.caption)
-                            .foregroundStyle(.inkMuted)
-                    }
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.inkFaint)
-                }
+    private func button(_ title: String, _ systemImage: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
+            HStack {
+                row(title, systemImage)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.inkFaint)
             }
-            .disabled(gmail.connectedEmail == nil)
-        } header: {
-            Text("Data")
-        } footer: {
-            if gmail.connectedEmail == nil {
-                Text("Sign in with Gmail to export your data.")
-            }
-        }
-    }
-
-    // MARK: - Help
-
-    private var helpSection: some View {
-        Section {
-            Button {
-                Haptics.tap()
-                shortcutTest = ShortcutTest()
-                isShowingShortcutHelp = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "sparkles")
-                        .foregroundStyle(Color.clay)
-                        .frame(minWidth: 24)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Make the \(ShortcutsWriter.shortcutName) Shortcut")
-                            .foregroundStyle(.ink)
-                        Text("Step by step, to connect writing help")
-                            .font(.caption)
-                            .foregroundStyle(.inkMuted)
-                    }
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.inkFaint)
-                }
-            }
-        } header: {
-            Text("Help")
-        }
-    }
-
-    // MARK: - About
-
-    private var aboutSection: some View {
-        Section("About") {
-            LabeledContent("Version", value: Self.version)
+            .contentShape(.rect)
         }
     }
 
@@ -264,7 +169,7 @@ struct SettingsView: View {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "1.0"
         let build = info?["CFBundleVersion"] as? String ?? "1"
-        return "\(short) (\(build))"
+        return "Aurora \(short) (\(build))"
     }
 
     // MARK: - Actions

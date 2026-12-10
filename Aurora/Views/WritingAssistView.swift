@@ -113,7 +113,6 @@ struct WritingAssistSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(ProfileStore.self) private var profileStore
 
     // The session's fields under their own names, so the views below read plainly.
@@ -130,8 +129,8 @@ struct WritingAssistSheet: View {
 
     /// Read here so the sheet redraws when Aurora Writer is connected or not.
     @AppStorage(ShortcutsWriter.enabledKey) private var isConnected = false
-    /// One column for the icons beside what the model is told.
-    @ScaledMetric(relativeTo: .footnote) private var factIconWidth = 20.0
+    /// One column for the icons of the things it can do.
+    @ScaledMetric(relativeTo: .body) private var iconWidth = 26.0
     @FocusState private var promptFocused: Bool
     @FocusState private var refineFocused: Bool
 
@@ -175,13 +174,14 @@ struct WritingAssistSheet: View {
                 case .review: review.transition(Self.stageTransition)
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: stage)
+            .animation(.easeInOut(duration: 0.2).paced, value: stage)
             .paperScreen()
             .navigationTitle("Writing Help")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { close() } label: { Image(systemName: "xmark") }
+                        .tint(.ink)
                         .accessibilityLabel("Close")
                 }
             }
@@ -202,16 +202,16 @@ struct WritingAssistSheet: View {
 
     /// One stage leaves quickly and the next arrives just behind it, so the two
     /// are never on screen as overlapping ghosts.
-    private static let stageTransition = AnyTransition.asymmetric(
+    private static var stageTransition: AnyTransition { .asymmetric(
         insertion: .opacity.combined(with: .scale(scale: 0.97))
-            .animation(.easeOut(duration: 0.3).delay(0.12)),
-        removal: .opacity.animation(.easeIn(duration: 0.12)))
+            .animation(.easeOut(duration: 0.3).delay(0.12).paced),
+        removal: .opacity.animation(.easeIn(duration: 0.12).paced)) }
 
     // MARK: - Ask
 
-    /// What the send button does with nothing typed: a company line is written
-    /// whole from everything the model is told; other text is polished for
-    /// where it goes. Nil when there's nothing to work on.
+    /// The first thing on offer: a company line written whole from everything
+    /// the model is told, or other text polished for where it goes. Nil when
+    /// there's nothing to work on.
     private var emptyRequest: WritingRequest? {
         if subject != nil { return .draft(notes: nil) }
         return hasText ? .polish : nil
@@ -222,46 +222,29 @@ struct WritingAssistSheet: View {
     }
 
     private var composePlaceholder: String {
-        switch (subject != nil, hasText) {
-        case (true, false): "Anything it should mention? Optional"
-        case (true, true): "Say what to change, or write a new one"
-        case (false, true): "Say what to change, or just polish it"
-        case (false, false): "Nothing to change yet"
-        }
+        hasText ? "Say what to change" : subject != nil ? "Anything to mention?" : "Nothing to change yet"
     }
 
     private var compose: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                connectionRow
-                contextCard
+            VStack(alignment: .leading, spacing: 22) {
+                heading
 
-                if isConnected {
-                    VStack(alignment: .leading, spacing: 10) {
-                        composer(text: $session.prompt, focus: $promptFocused, placeholder: composePlaceholder,
-                                 emptyLabel: emptyRequest == nil ? nil : emptyLabel) {
-                            let typed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if typed.isEmpty {
-                                if let emptyRequest { run(emptyRequest, from: original) }
-                            } else {
-                                // With nothing written yet, what's typed is what the line should
-                                // say, not an instruction about text that doesn't exist.
-                                run(hasText ? .custom(typed) : .draft(notes: typed), from: original)
-                            }
+                if !isConnected {
+                    connect
+                } else if hasText || subject != nil {
+                    VStack(alignment: .leading, spacing: 12) {
+                        composer(text: $session.prompt, focus: $promptFocused, placeholder: composePlaceholder) {
+                            // With nothing written yet, what's typed is what the line should
+                            // say, not an instruction about text that doesn't exist.
+                            run(hasText ? .custom(typed(prompt)) : .draft(notes: typed(prompt)), from: original)
                         }
-                        .disabled(!hasText && subject == nil)
-                        if hasText || subject != nil { suggestions }
+                        suggestions
                     }
-
-                    if hasText {
-                        VStack(alignment: .leading, spacing: 10) {
-                            SectionLabel(title: "Quick fixes", systemImage: "wand.and.stars")
-                            quickFixes
-                        }
-                    }
+                    actions
+                } else {
+                    Text(composePlaceholder).foregroundStyle(.inkFaint)
                 }
-
-                footer
             }
             .padding(.horizontal, Theme.Space.gutter)
             .padding(.top, 8)
@@ -270,304 +253,175 @@ struct WritingAssistSheet: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
-    /// What the text is, who it's for, and what else the model is told, so
-    /// it's plain what the answer is written for.
-    private var contextCard: some View {
+    private func typed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// What the text is, and who it's for.
+    private var heading: some View {
         let summary = place.summary
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                IconTile(systemImage: summary.systemImage, size: Theme.Avatar.small)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(summary.kind)
-                        .font(.caption2.weight(.semibold))
-                        .textCase(.uppercase)
-                        .tracking(0.5)
-                        .foregroundStyle(Color.inkMuted)
-                    Text(summary.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-
-            HStack(alignment: .top, spacing: 10) {
-                Capsule()
-                    .fill(AIStyle.linear)
-                    .frame(width: 3)
-                    .opacity(hasText ? 1 : 0.35)
-                Text(hasText ? original : "Nothing written yet.")
-                    .font(.callout)
-                    .foregroundStyle(hasText ? Color.ink : Color.inkFaint)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-
-            let facts = place.facts(hasProfile: senderFacts != nil)
-            if !facts.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(facts, id: \.text) { fact in
-                        Label {
-                            Text(fact.text).fixedSize(horizontal: false, vertical: true)
-                        } icon: {
-                            Image(systemName: fact.systemImage)
-                                .foregroundStyle(Color.clay)
-                                .frame(width: factIconWidth)
-                        }
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(Color.inkMuted)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .panel(radius: Theme.Radius.inner)
-        .accessibilityElement(children: .combine)
+        return PlainLine(title: summary.title, detail: summary.kind) {
+            HaloMark(symbol: summary.systemImage)
+        } trailing: {}
+            .accessibilityElement(children: .combine)
     }
 
-    /// The preset fixes as tiles: three across, two at large text, and a list
-    /// at accessibility sizes, where a tile's icon sits beside its name.
-    private var quickFixes: some View {
-        let columns = typeSize.isAccessibilitySize ? 1 : (typeSize >= .xxLarge ? 2 : 3)
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
-            ForEach(WritingAction.allCases) { action in
-                Button {
-                    Haptics.tap()
-                    run(.preset(action), from: original)
-                } label: {
-                    let layout = typeSize.isAccessibilitySize
-                        ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 6))
-                    layout {
-                        Image(systemName: action.systemImage)
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Color.clay)
-                        Text(action.shortTitle)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(Color.ink)
-                            .lineLimit(2)
-                            .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .center)
-                        if typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: typeSize.isAccessibilitySize ? 52 : 64)
-                    .padding(.horizontal, 10)
-                    .contentShape(.rect)
-                    .panel(radius: Theme.Radius.inner)
+    /// The way to Aurora Writer's setup, until it's connected.
+    private var connect: some View {
+        Button {
+            Haptics.tap()
+            session.showingShortcutSetup = true
+        } label: {
+            Label("Connect \(ShortcutsWriter.shortcutName)", systemImage: "sparkles")
+                .frame(maxWidth: .infinity, minHeight: 32)
+        }
+        .primaryButton()
+    }
+
+    /// What it can do without being told how, one to a line.
+    private var actions: some View {
+        VStack(spacing: 0) {
+            if let emptyRequest {
+                actionRow(emptyLabel, "sparkles") { run(emptyRequest, from: original) }
+            }
+            if hasText {
+                ForEach(WritingAction.allCases) { action in
+                    actionRow(action.shortTitle, action.systemImage) { run(.preset(action), from: original) }
                 }
-                .buttonStyle(BouncyPress(scale: 0.94))
             }
         }
+    }
+
+    private func actionRow(_ title: String, _ systemImage: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: systemImage)
+                    .foregroundStyle(.clay)
+                    .frame(width: iconWidth)
+                Text(title).foregroundStyle(.ink)
+                Spacer(minLength: 0)
+            }
+            .font(.body)
+            .frame(minHeight: 50)
+            .contentShape(.rect)
+        }
+        .buttonStyle(CardPress())
     }
 
     /// Prompts written out in full: a tap puts one in the box to send as it is or
     /// reword first.
     private var suggestions: some View {
         let ideas = PromptIdeas.ideas(for: place.ideaKind, text: original, profile: profileStore.profile)
-        return AdaptiveFlow(spacing: 6) {
+            .map { MailPlaceholder.worded($0) }
+        return AdaptiveFlow(spacing: 8) {
             ForEach(ideas, id: \.self) { idea in
+                let isPicked = prompt == idea
                 Button {
                     Haptics.select()
                     withAnimation(Theme.Motion.snappy) { prompt = idea }
                     promptFocused = true
                 } label: {
                     Text(idea)
-                        .font(.caption)
+                        .font(.footnote)
                         .multilineTextAlignment(.leading)
-                        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(prompt == idea ? Color.clay.opacity(0.14) : Color.paperSunken, in: Capsule())
-                        .foregroundStyle(prompt == idea ? Color.clay : Color.inkMuted)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .background((isPicked ? Color.clay : .white).opacity(isPicked ? 0.16 : 0.08),
+                                    in: .rect(cornerRadius: 17, style: .continuous))
+                        .foregroundStyle(isPicked ? Color.clay : Color.inkMuted)
                 }
-                .buttonStyle(BouncyPress(scale: 0.94))
+                .buttonStyle(BouncyPress(scale: 0.96))
                 .accessibilityHint("Puts this in the box to edit or send")
             }
         }
     }
 
-    /// The one place Aurora Writer is named: connected, or not yet — and then a
-    /// tap opens the steps to connect it.
-    private var connectionRow: some View {
-        Button {
-            Haptics.tap()
-            session.showingShortcutSetup = true
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: isConnected ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    .foregroundStyle(isConnected ? Color.olive : Color.kraft)
-                Text(isConnected ? "\(ShortcutsWriter.shortcutName) connected"
-                                 : "\(ShortcutsWriter.shortcutName) not connected")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.ink)
-                Spacer(minLength: 8)
-                if !isConnected {
-                    Text("Connect")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.clay)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.inkFaint)
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
-            .contentShape(.rect)
-            .panel(radius: Theme.Radius.inner)
-        }
-        .buttonStyle(BouncyPress(scale: 0.97))
-        .accessibilityHint(isConnected ? "Shows how it's set up" : "Shows how to connect it")
-    }
-
-    /// Undo of the last change, while it's on offer.
-    @ViewBuilder
-    private var footer: some View {
-        if assistant.previous != nil {
-            footerChip("Undo last change", systemImage: "arrow.uturn.backward") {
-                guard let old = assistant.undo() else { return }
-                text = old
-                original = old
-                onApplied()
-            }
-            .transition(.liquid)
-        }
-    }
-
-    private func footerChip(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button {
-            Haptics.tap()
-            action()
-        } label: {
-            Label(title, systemImage: systemImage)
-                .font(.footnote.weight(.medium))
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.clay.opacity(0.12), in: Capsule())
-                .foregroundStyle(Color.clay)
-        }
-        .buttonStyle(BouncyPress(scale: 0.94))
-    }
-
-    /// A text box with the send button under it, ringed in colour that turns
-    /// while it has focus. Left empty, the button says what it will do instead
-    /// (`emptyLabel`); nil means it needs something typed.
+    /// Where an instruction is typed, its send button at the end of it.
     private func composer(text: Binding<String>, focus: FocusState<Bool>.Binding, placeholder: String,
-                          emptyLabel: String?, onSend: @escaping () -> Void) -> some View {
-        let typed = !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let ready = typed || emptyLabel != nil
-        return VStack(alignment: .leading, spacing: 10) {
+                          onSend: @escaping () -> Void) -> some View {
+        let isReady = !typed(text.wrappedValue).isEmpty
+        return HStack(alignment: .bottom, spacing: 10) {
             TextField(placeholder, text: text, axis: .vertical)
-                .lineLimit(2...5)
-                .font(.subheadline)
-                .foregroundStyle(Color.ink)
+                .lineLimit(1...5)
+                .foregroundStyle(.ink)
                 .focused(focus)
                 .submitLabel(.send)
-                .onSubmit { if ready { onSend() } }
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
+                .onSubmit { if isReady { onSend() } }
+                .padding(.vertical, 6)
+            if isReady {
                 Button {
                     Haptics.tap()
                     onSend()
                 } label: {
-                    Group {
-                        if !typed, let emptyLabel {
-                            Label(emptyLabel, systemImage: "sparkles")
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 34)
-                                .background(Color.clay, in: Capsule())
-                                .foregroundStyle(Color.white)
-                                .transition(.scale(scale: 0.8).combined(with: .opacity))
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.subheadline.weight(.bold))
-                                .frame(width: 34, height: 34)
-                                .background(ready ? Color.clay : Color.inkFaint.opacity(0.4), in: Circle())
-                                .foregroundStyle(Color.white)
-                                .transition(.scale(scale: 0.8).combined(with: .opacity))
-                        }
-                    }
-                    .animation(Theme.Motion.snappy, value: typed)
+                    Image(systemName: "arrow.up")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.clay, in: .circle)
                 }
                 .buttonStyle(BouncyPress(scale: 0.92))
-                .disabled(!ready)
-                .accessibilityLabel(!typed ? (emptyLabel ?? "Send") : "Send")
+                .accessibilityLabel("Send")
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
         }
-        .padding(14)
-        .panel(radius: 20)
-        .overlay {
-            AIGlowBorder(cornerRadius: 20, lineWidth: 1.5, isTurning: focus.wrappedValue, halo: 0.12)
-                .opacity(focus.wrappedValue ? 1 : 0.35)
-                .animation(Theme.Motion.snappy, value: focus.wrappedValue)
-        }
+        .padding(.leading, 18)
+        .padding(.trailing, 8)
+        .padding(.vertical, 8)
+        .frame(minHeight: 50)
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 25, style: .continuous))
+        .animation(Theme.Motion.snappy, value: isReady)
     }
 
     // MARK: - Working
 
     private var working: some View {
         // Scrolls, held to the bottom, so a long answer streams in where it can
-        // be read and Stop stays in reach.
-        GeometryReader { proxy in
-            ScrollView {
-                VStack(spacing: 18) {
-                    Spacer(minLength: 0)
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let lastRequest {
-                            Label(lastRequest.title, systemImage: "sparkles")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.clay)
-                                .lineLimit(1)
-                        }
-                        Group {
-                            if assistant.streamed.isEmpty {
-                                Text(lastSource.isEmpty ? "Thinking of something to say…" : lastSource)
-                                    .aiShimmer()
-                            } else {
-                                Text(assistant.streamed)
-                            }
-                        }
-                        .font(.callout)
-                        .foregroundStyle(Color.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentTransition(.opacity)
-                    }
-                    .padding(16)
-                    .panel()
-                    .overlay { AIGlowBorder() }
-
-                    HStack(spacing: 10) {
-                        Image(systemName: "sparkles")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(AIStyle.linear)
-                            .symbolEffect(.variableColor.iterative, options: .repeating, isActive: !reduceMotion)
-                        Text(assistant.isInShortcuts ? "Writing in Shortcuts…" : assistant.streamed.isEmpty ? "Reading…" : "Writing…")
-                            .font(.system(.title2, design: .serif).weight(.semibold))
-                            .foregroundStyle(Color.ink)
-                            .contentTransition(.opacity)
-                    }
-
-                    Button("Stop") {
-                        Haptics.tap()
-                        job?.cancel()
-                        stage = .compose
-                    }
-                    .secondaryButton()
-                    Spacer(minLength: 0)
+        // be read.
+        ScrollView {
+            Group {
+                if assistant.streamed.isEmpty {
+                    ChipText(lastSource, style: .body).aiShimmer()
+                } else {
+                    ChipText(assistant.streamed, style: .body)
                 }
-                .padding(.horizontal, Theme.Space.gutter)
-                .padding(.vertical, 16)
-                .frame(minHeight: proxy.size.height)
             }
-            .defaultScrollAnchor(.bottom)
+            .lineSpacing(4)
+            .foregroundStyle(.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Theme.Space.gutter)
+            .padding(.vertical, 12)
         }
-        // The lights go down while it works: the curtains' grainy ground, lit by
-        // the accent, so a wait on the model reads as part of the same film.
-        .background { CinemaGround(glow: 0.22).ignoresSafeArea() }
+        .defaultScrollAnchor(assistant.streamed.isEmpty ? .top : .bottom)
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                writing
+                Spacer(minLength: 12)
+                Button("Stop") {
+                    Haptics.tap()
+                    job?.cancel()
+                    stage = .compose
+                }
+                .secondaryButton()
+            }
+            .padding(.horizontal, Theme.Space.gutter)
+            .padding(.vertical, 12)
+            .background(Color.paper)
+        }
         .animation(Theme.Motion.snappy, value: assistant.streamed.isEmpty)
+    }
+
+    /// "Writing", with the launch screen's light drifting through it.
+    private var writing: some View {
+        let word = Text(assistant.isInShortcuts ? "Writing in Shortcuts" : "Writing").displayFont(24)
+        return word
+            .foregroundStyle(.ink)
+            .overlay {
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+                    word.foregroundStyle(LaunchTitle.aurora(at: context.date.timeIntervalSinceReferenceDate))
+                }
+                .accessibilityHidden(true)
+            }
     }
 
     // MARK: - Review
@@ -576,97 +430,51 @@ struct WritingAssistSheet: View {
 
     private var review: some View {
         let diff = diff
-        return VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 8) {
-                        if let lastRequest {
-                            Label(lastRequest.title, systemImage: "sparkles")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.clay)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        ChangeTally(diff: diff)
-                    }
-
-                    ChangeComparison(before: original, after: candidate, tab: $session.tab)
-
-                    composer(text: $session.refinement, focus: $refineFocused,
-                             placeholder: "Not quite? Say what to adjust", emptyLabel: "Polish") {
-                        let typed = refinement.trimmingCharacters(in: .whitespacesAndNewlines)
-                        run(typed.isEmpty ? .polish : .custom(typed), from: candidate)
-                    }
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                ChangeComparison(before: original, after: candidate, tab: $session.tab)
+                composer(text: $session.refinement, focus: $refineFocused, placeholder: "Not quite? Say what to change") {
+                    run(.custom(typed(refinement)), from: candidate)
                 }
-                .padding(.horizontal, Theme.Space.gutter)
-                .padding(.top, 8)
-                .padding(.bottom, 16)
             }
-            .scrollDismissesKeyboard(.interactively)
-
-            reviewBar(diff)
+            .padding(.horizontal, Theme.Space.gutter)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaBar(edge: .bottom) { reviewBar(diff) }
     }
 
     private func reviewBar(_ diff: TextDiff) -> some View {
-        let stacked = typeSize.isAccessibilitySize
-        let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
-        return VStack(alignment: .leading, spacing: 8) {
-            Label(place.destination, systemImage: "arrow.down.doc")
-                .font(.caption)
-                .foregroundStyle(Color.inkMuted)
-                .fixedSize(horizontal: false, vertical: true)
-            buttons(diff, stacked: stacked, layout: layout)
-        }
-        .padding(.horizontal, Theme.Space.gutter)
-        .padding(.vertical, 10)
-        .background(.bar)
-    }
-
-    private func buttons(_ diff: TextDiff, stacked: Bool, layout: AnyLayout) -> some View {
-        layout {
-            if stacked { acceptButton(diff) }
-            Button {
+        HStack(spacing: 10) {
+            roundButton("Discard", "xmark") {
                 Haptics.tap()
                 withAnimation { stage = .compose }
-            } label: {
-                Text("Discard")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(maxWidth: .infinity, minHeight: 28)
             }
-            .secondaryButton()
-
-            Button {
+            roundButton("Try again", "arrow.clockwise") {
                 if let lastRequest { run(lastRequest, from: lastSource) }
-            } label: {
-                Group {
-                    if stacked {
-                        Label("Try again", systemImage: "arrow.clockwise")
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                    } else {
-                        Image(systemName: "arrow.clockwise").frame(minWidth: 28, minHeight: 28)
-                    }
-                }
             }
-            .secondaryButton()
-            .accessibilityLabel("Try again")
-
-            if !stacked { acceptButton(diff) }
+            Button { accept() } label: {
+                Text("Accept")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity, minHeight: 34)
+            }
+            .primaryButton()
+            .disabled(!diff.hasChanges)
         }
+        .padding(.horizontal, Theme.Space.gutter)
+        .padding(.vertical, 8)
     }
 
-    private func acceptButton(_ diff: TextDiff) -> some View {
-        Button { accept() } label: {
-            Label("Accept", systemImage: "checkmark")
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, minHeight: 28)
-        }
-        .primaryButton()
-        .disabled(!diff.hasChanges)
+    private func roundButton(_ title: String, _ systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: systemImage, action: action)
+            .labelStyle(.iconOnly)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.ink)
+            .frame(width: 48, height: 48)
+            .contentShape(.circle)
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
     }
 
     // MARK: - Actions

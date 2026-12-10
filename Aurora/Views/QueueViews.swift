@@ -59,7 +59,7 @@ enum BatchPhase: Equatable {
         }
     }
 
-    /// Waiting on the user: the card carries a rule down its edge.
+    /// Waiting on the user: the card glows its colour.
     var needsUser: Bool { self == .due || self == .paused }
 }
 
@@ -169,7 +169,7 @@ extension Date {
 }
 
 /// Activity's Queued lane, as list rows: the queue in figures, then every
-/// batch as a card — sending, ready to send, paused, next in line,
+/// batch as a line — sending, ready to send, paused, next in line,
 /// scheduled, finished — grouped under the app's section labels, each opening
 /// to its own screen.
 ///
@@ -193,14 +193,18 @@ struct QueueLaneSections: View {
         let batches = Self.ordered(queue.batches).filter(matches)
         let grouped = Dictionary(grouping: batches) { queue.phase(of: $0).group }
 
-        if !batches.isEmpty {
+        // Figures for the whole queue, once there's more in it than one line
+        // says, or a queue to pause or resume.
+        let live = batches.count { $0.isInLine || $0.id == queue.runningBatchID }
+        let showsOverview = live > 1 || (live > 0 && (queue.isLineStopped || queue.isRunning))
+        if showsOverview {
             QueueOverview(batches: batches)
-                .cardRow(top: 0, bottom: 6)
+                .plainRow(top: 8, bottom: 6)
         }
 
         if batches.isEmpty {
             empty
-                .cardRow()
+                .plainRow()
         }
 
         ForEach(QueueGroup.allCases) { group in
@@ -208,37 +212,37 @@ struct QueueLaneSections: View {
                 // Finished batches are listed one entry per company, each
                 // named for it; the rest, one card per batch.
                 let entries = group == .finished ? items.flatMap { Self.companyEntries($0) } : items.map { Entry(batch: $0) }
-                Section {
-                    ForEach(entries) { entry in
-                        BatchCard(batch: entry.shown, onRemove: { remove(entry) })
-                            .contentShape(.rect)
-                            .onTapGesture {
-                                Haptics.tap(0.5)
-                                onOpen(QueueRoute(batchID: entry.batch.id, company: entry.company))
-                            }
-                            .cardRow(top: 4, bottom: 4)
-                            .swipeActions(edge: .trailing) {
-                                if queue.runningBatchID != entry.batch.id {
-                                    Button("Remove", systemImage: "trash") { remove(entry) }
-                                        .tint(.danger)
-                                }
-                            }
-                    }
-                } header: {
-                    header(group, count: entries.count)
+                // Finished carries its own Clear, where the things it clears are.
+                GroupHeader(title: group.title, count: entries.count,
+                            actionTitle: group == .finished ? "Clear" : nil) {
+                    withAnimation(Theme.Motion.snappy) { queue.clearFinished() }
                 }
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
+                ForEach(entries) { entry in
+                    BatchLine(batch: entry.shown, isSummedUp: showsOverview && live == 1,
+                              onRemove: { remove(entry) })
+                        .contentShape(.rect)
+                        .onTapGesture {
+                            Haptics.tap(0.5)
+                            onOpen(QueueRoute(batchID: entry.batch.id, company: entry.company))
+                        }
+                        .plainRow()
+                        .swipeActions(edge: .trailing) {
+                            if queue.runningBatchID != entry.batch.id {
+                                Button("Remove", systemImage: "trash") { remove(entry) }
+                                    .tint(.danger)
+                            }
+                        }
+                }
             }
         }
     }
 
-    /// One card in the lane: a whole batch, or one company's part of it.
+    /// One line in the lane: a whole batch, or one company's part of it.
     struct Entry: Identifiable {
         let batch: MailBatch
         var company: String?
         var id: String { batch.id.uuidString + "|" + (company ?? "") }
-        /// What the card shows: the part, named for its company, or the batch.
+        /// What the line shows: the part, named for its company, or the batch.
         var shown: MailBatch { company.map { batch.part(for: $0) } ?? batch }
     }
 
@@ -260,33 +264,10 @@ struct QueueLaneSections: View {
     @ViewBuilder
     private var empty: some View {
         if !query.isEmpty {
-            InlineEmptyState(title: "Nothing here", systemImage: "line.3.horizontal.decrease",
-                             message: "No batch or person in it matches the search.")
+            InlineEmptyState(title: "No results")
         } else {
-            InlineEmptyState(title: "Nothing queued", systemImage: "tray",
-                             message: "Mail you send or schedule waits here until it's gone — with how far it's got, and paused if the app closes midway.")
+            InlineEmptyState(title: "Nothing queued")
         }
-    }
-
-    /// A group's label, as every list in the app labels its groups. Finished
-    /// carries its own Clear, where the things it clears are.
-    private func header(_ group: QueueGroup, count: Int) -> some View {
-        HStack(spacing: 8) {
-            SectionLabel(title: group.title, systemImage: group.systemImage, count: count)
-            if group == .finished {
-                Button("Clear") {
-                    Haptics.tap(0.5)
-                    withAnimation(Theme.Motion.snappy) { queue.clearFinished() }
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.clay)
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, Theme.Space.gutter)
-        .padding(.top, 8)
-        .padding(.bottom, 2)
-        .listRowInsets(EdgeInsets())
     }
 
     private func matches(_ batch: MailBatch) -> Bool {
@@ -358,7 +339,7 @@ private struct QueueAlerts: ViewModifier {
             .uniformDeleteAlert(item: $removing,
                                 title: { _ in "Remove this batch?" },
                                 message: removing.map { batch in
-                                    "The \(batch.pending) mail\(batch.pending == 1 ? "" : "s") still to go won't be sent. Mail already sent stays sent."
+                                    "The \(batch.pending) mail\(batch.pending == 1 ? "" : "s") still to go won't be sent."
                                 } ?? "",
                                 confirmLabel: "Remove") { batch in
                 withAnimation(Theme.Motion.snappy) { queue.remove(batch.id) }
@@ -374,9 +355,9 @@ private struct QueueAlerts: ViewModifier {
     private var clearAllMessage: String {
         let waiting = queue.batches.filter { $0.id != queue.runningBatchID }.reduce(0) { $0 + $1.pending }
         let base = waiting == 0
-            ? "Every batch is taken out of the queue. Mail already sent stays sent."
-            : "\(waiting) mail\(waiting == 1 ? "" : "s") still to go won't be sent. Mail already sent stays sent."
-        return queue.isRunning ? base + " The batch sending now is left to finish." : base
+            ? "Mail already sent stays sent."
+            : "\(waiting) mail\(waiting == 1 ? "" : "s") still to go won't be sent."
+        return queue.isRunning ? base + " The one sending now will finish." : base
     }
 }
 
@@ -395,56 +376,121 @@ extension MailQueue {
 
 // MARK: - Overview
 
-/// The queue in three figures — set the way the scheduled-mail sheet sets
-/// its own — how far it's got, and its one Pause and Resume.
+/// The whole queue: what it's doing, how far it's got, and its one button.
 private struct QueueOverview: View {
     let batches: [MailBatch]
 
     @Environment(MailQueue.self) private var queue
 
     var body: some View {
-        let toGo = batches.reduce(0) { $0 + $1.pending }
-        let sent = batches.reduce(0) { $0 + $1.sent }
-        let failed = batches.reduce(0) { $0 + $1.failed }
-        VStack(spacing: 12) {
-            HStack(spacing: 0) {
-                Metric(value: toGo, caption: "to go", size: 24)
-                MetricDivider()
-                Metric(value: sent, caption: "sent", tint: .statusDone, size: 24)
-                MetricDivider()
-                Metric(value: failed, caption: "failed", tint: failed > 0 ? .statusInvalid : .inkFaint, size: 24)
-            }
-            QueueMeter(sent: sent, failed: failed, total: toGo + sent + failed)
-            if let control {
-                if queue.isHeld {
-                    Text("Paused. Nothing sends until you resume, and mail you queue meanwhile waits in line.")
-                        .font(.caption)
-                        .foregroundStyle(.inkMuted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
+        // What's in line: not what's finished, or waiting for its day.
+        let live = batches.filter { $0.isInLine || $0.id == queue.runningBatchID }
+        let total = live.reduce(0) { $0 + $1.mails.count }
+        let sent = live.reduce(0) { $0 + $1.sent }
+        let failed = live.reduce(0) { $0 + $1.failed }
+        VStack(spacing: 14) {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(queue.headline)
+                        .displayFont(20)
+                        .foregroundStyle(.ink)
+                        .lineLimit(2)
+                        .contentTransition(.opacity)
+                    HStack(spacing: 6) {
+                        Text("\(sent) of \(total) sent")
+                            .foregroundStyle(.inkMuted)
+                        if failed > 0 {
+                            Text("· \(failed) failed").foregroundStyle(.statusInvalid)
+                        }
+                    }
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
                 }
-                BatchButtons(controls: [control])
+                .frame(maxWidth: .infinity, alignment: .leading)
+                QueueTransport()
             }
+            QueueMeter(sent: sent, failed: failed, total: total)
         }
-        .padding(14)
+        .padding(16)
         .panel()
+        .animation(Theme.Motion.snappy, value: queue.headline)
         .accessibilityElement(children: .contain)
     }
+}
 
-    /// Pause while the line moves, Resume while it's stopped; nothing while
-    /// the mail in flight finishes, or nothing is in line.
-    private var control: BatchControl? {
-        if queue.isLineStopped {
-            return BatchControl(title: "Resume Queue", systemImage: "play.fill", isProminent: true) {
-                Haptics.press()
-                queue.playQueue()
+/// The queue's one button, round as a music player's: Pause while it sends,
+/// Play while it's stopped, Skip while all that's left is a look for bounces,
+/// and a spinner for the moment it takes to pause.
+struct QueueTransport: View {
+    var size: CGFloat = 48
+
+    @Environment(MailQueue.self) private var queue
+
+    private enum Act { case play, pause, skip, stopping }
+
+    private var act: Act? {
+        if queue.isStopping { return .stopping }
+        if queue.isSettling { return .skip }
+        if queue.isLineStopped { return .play }
+        return queue.isRunning ? .pause : nil
+    }
+
+    var body: some View {
+        if let act {
+            Button {
+                switch act {
+                case .play:
+                    Haptics.press()
+                    queue.playQueue()
+                case .pause:
+                    Haptics.thud()
+                    queue.pauseQueue()
+                case .skip:
+                    Haptics.tap()
+                    queue.skipCheck()
+                case .stopping: break
+                }
+            } label: {
+                ZStack {
+                    Circle().fill(act == .play ? Color.clay : Color.ink.opacity(0.12))
+                    if act == .stopping {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: act == .play ? "play.fill" : act == .pause ? "pause.fill" : "forward.end.fill")
+                            .font(.system(size: size * 0.36, weight: .semibold))
+                            .foregroundStyle(.ink)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                }
+                .frame(width: size, height: size)
+                .contentShape(.circle)
+            }
+            .buttonStyle(BouncyPress())
+            .disabled(act == .stopping)
+            .animation(Theme.Motion.snappy, value: act)
+            .accessibilityLabel(act == .play ? "Resume Queue" : act == .pause ? "Pause Queue"
+                                : act == .skip ? "Skip the Check for Bounces" : "Pausing")
+        }
+    }
+}
+
+extension MailQueue {
+    /// What the queue is doing, in a few words.
+    var headline: String {
+        if isStopping { return isSettling ? "Finishing" : "Pausing" }
+        if cooldown != nil { return "Waiting on Gmail" }
+        if isRunning {
+            switch step {
+            case .checkingBounces, .awaitingBounces: return "Checking for bounces"
+            case .checkingSent: return "Checking Sent mail"
+            case .sending(let name): return "Sending to \(name)"
+            case .pacing, nil: return "Sending"
             }
         }
-        guard queue.isRunning, !queue.isStopping else { return nil }
-        return BatchControl(title: "Pause Queue", systemImage: "pause.fill") {
-            Haptics.thud()
-            queue.pauseQueue()
-        }
+        if isLineStopped { return "Paused" }
+        let waiting = batches.reduce(0) { $0 + $1.pending }
+        return waiting == 1 ? "1 mail waiting" : "\(waiting) mails waiting"
     }
 }
 
@@ -461,36 +507,13 @@ struct QueueMeter: View {
     }
 }
 
-/// Sent, failed and to go, each with its colour in the meter.
-private struct QueueLegend: View {
-    let batch: MailBatch
-
-    var body: some View {
-        WrappingHStack(spacing: 14, lineSpacing: 4) {
-            if batch.sent > 0 { item("\(batch.sent) sent", .statusDone) }
-            if batch.failed > 0 { item("\(batch.failed) failed", .statusInvalid) }
-            if batch.pending > 0 { item("\(batch.pending) to go", .inkFaint) }
-        }
-        .font(.caption)
-        .foregroundStyle(.inkMuted)
-        .contentTransition(.numericText())
-    }
-
-    private func item(_ text: String, _ color: Color) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(text).lineLimit(1)
-        }
-    }
-}
-
 /// A batch's state as the tile beside its name, in the phase's colour.
 private struct PhaseTile: View {
     let phase: BatchPhase
     let tint: Color
 
     var body: some View {
-        IconTile(systemImage: phase.systemImage, tint: tint)
+        HaloMark(symbol: phase.systemImage, tint: tint)
             .symbolEffect(.pulse, isActive: phase == .sending)
     }
 }
@@ -578,6 +601,11 @@ extension MailQueue {
             self.pauseQueue()
         }
         switch phase {
+        case .sending where isSettling:
+            return [BatchControl(title: "Skip Check", systemImage: "forward.end.fill", isQueueWide: true) {
+                Haptics.tap()
+                self.skipCheck()
+            }]
         case .sending, .waiting:
             return [pause]
         case .stopping:
@@ -660,11 +688,10 @@ private struct BatchPrompts: ViewModifier {
     func body(content: Content) -> some View {
         content
             .confirmAlert(batch.pending == 1 ? "Send this mail now?" : "Send \(batch.pending) mails now?",
-                          message: "They go out from your Gmail one after another, and can't be unsent.",
+                          message: "They can't be unsent.",
                           confirmLabel: "Send",
                           isPresented: $confirmingSend) {
                 Haptics.cascade(batch.pending)
-                QueuedCurtain.show(count: batch.pending)
                 queue.sendNow(batch.id)
             }
             .sheet(isPresented: $rescheduling) {
@@ -675,13 +702,16 @@ private struct BatchPrompts: ViewModifier {
     }
 }
 
-// MARK: - Batch card
+// MARK: - Batch line
 
-/// One batch in the queue, laid out like every other card in the app: a tile,
-/// its name, one line of state — then, only when there's something to show,
-/// how far it's got, why it stopped, and the two things most worth doing.
-private struct BatchCard: View {
+/// One batch in the queue, set on the line every list uses: its state as a
+/// mark, its name, where it's got to — then, only when there's something to
+/// show, how far that is, why it stopped, and the two things most worth doing,
+/// all under the name.
+private struct BatchLine: View {
     let batch: MailBatch
+    /// The panel above is about this batch alone, and has its meter.
+    let isSummedUp: Bool
     let onRemove: () -> Void
 
     @Environment(MailQueue.self) private var queue
@@ -694,67 +724,37 @@ private struct BatchCard: View {
                                       askSend: { Haptics.press(); confirmingSend = true },
                                       askLater: { rescheduling = true })
         let cooldown = queue.cooldown?.batchID == batch.id ? queue.cooldown : nil
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                if cooldown != nil {
-                    IconTile(systemImage: "hourglass", tint: .kraft)
-                } else {
-                    PhaseTile(phase: phase, tint: batch.tint(in: phase))
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(batch.companiesLabel)
-                        .font(.headline)
-                        .foregroundStyle(.ink)
-                        .lineLimit(1)
-                    Group {
-                        if cooldown != nil {
-                            Text("Waiting on Gmail · \(batch.sent + batch.failed) of \(batch.mails.count) done")
-                        } else if phase == .sending, let step = queue.step {
-                            // Once all are sent, the step says so itself.
-                            batch.hasWork ? Text("\(batch.sent + batch.failed) of \(batch.mails.count) done · \(step.text)")
-                                : step.text
-                        } else {
-                            Text(batch.status(in: phase))
-                        }
-                    }
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.inkMuted)
-                        .lineLimit(2)
-                        .contentTransition(.numericText())
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.inkFaint)
-            }
+        // What's up next goes by itself; its controls are a hold or a tap
+        // away. Pause and Resume are on the queue's panel, right above.
+        let buttons = phase == .waiting || phase.group == .scheduled ? [] : controls.filter { !$0.isQueueWide }
+        // A finished batch's status already says how far it got.
+        let showsMeter = !isSummedUp && phase != .finished && (batch.hasProgress || phase.isRunning)
 
-            // How far it got, while that's still moving. A finished batch's
-            // status line already says it.
-            if phase != .finished && (batch.hasProgress || phase.isRunning) {
-                VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            PlainLine(title: batch.companiesLabel, liveDetail: status(phase, isCoolingDown: cooldown != nil)) {
+                HaloMark(symbol: cooldown != nil ? "hourglass" : phase.systemImage,
+                         tint: cooldown != nil ? .kraft : batch.tint(in: phase), size: Theme.Avatar.large)
+                    .symbolEffect(.pulse, isActive: phase == .sending && cooldown == nil)
+            } trailing: {}
+
+            VStack(alignment: .leading, spacing: 10) {
+                if showsMeter {
                     QueueMeter(sent: batch.sent, failed: batch.failed, total: batch.mails.count)
-                    QueueLegend(batch: batch)
+                }
+                if let cooldown {
+                    CooldownNote(cooldown: cooldown)
+                } else if let note = batch.note {
+                    QueueNote(text: note)
+                }
+                if !buttons.isEmpty {
+                    BatchButtons(controls: Array(buttons.prefix(2)))
                 }
             }
-
-            if let cooldown {
-                CooldownNote(cooldown: cooldown)
-            } else if let note = batch.note {
-                QueueNote(text: note)
-            }
-
-            // What's up next goes by itself; its controls are a hold or a
-            // tap away, rather than two buttons on every waiting card. Pause
-            // and Resume are the queue's panel's, except on the batch the
-            // queue stopped by itself, beside why.
-            let buttons = controls.filter { !$0.isQueueWide || (phase == .paused && !queue.isHeld) }
-            if phase != .waiting && phase.group != .scheduled && !buttons.isEmpty {
-                BatchButtons(controls: Array(buttons.prefix(2)))
-            }
+            .padding(.leading, Theme.Avatar.large + 14)
         }
-        .padding(12)
-        .panelAccented(phase.needsUser ? phase.tint : nil)
+        .padding(.vertical, 12)
+        .contentShape(.contextMenuPreview, .rect(cornerRadius: 14, style: .continuous))
+        .scrollsInAndOut()
         .animation(Theme.Motion.snappy, value: phase)
         .contextMenu {
             ForEach(controls) { control in
@@ -766,6 +766,19 @@ private struct BatchCard: View {
             }
         }
         .modifier(BatchPrompts(batch: batch, confirmingSend: $confirmingSend, rescheduling: $rescheduling))
+    }
+
+    private func status(_ phase: BatchPhase, isCoolingDown: Bool) -> Text {
+        let done = "\(batch.sent + batch.failed) of \(batch.mails.count) done"
+        if isCoolingDown { return Text("Waiting on Gmail · \(done)") }
+        if phase == .sending, let step = queue.step {
+            switch step {
+            // All gone: the panel above says the check is on, so this says how it went.
+            case .awaitingBounces, .checkingBounces: return Text(batch.status(in: .finished))
+            default: return Text("\(done) · \(step.text)")
+            }
+        }
+        return Text(batch.status(in: phase))
     }
 }
 
@@ -780,11 +793,15 @@ struct BatchDetailView: View {
     var company: String?
 
     @Environment(MailQueue.self) private var queue
+    @Environment(JobStore.self) private var jobStore
+    @Environment(AppRouter.self) private var router
     @Environment(\.dismiss) private var dismiss
 
     enum Filter: Hashable { case all, waiting, sent, failed }
     @State private var filter: Filter = .all
     @State private var previewing: QueuedMail?
+    /// Whose company to go to, once the mail's sheet has gone.
+    @State private var pendingCompany: QueuedMail?
     @State private var confirmingRemove = false
     @State private var viewingTemplate: MailTemplate.ID?
 
@@ -794,7 +811,7 @@ struct BatchDetailView: View {
                company == nil || whole.mails.contains(where: { $0.company == company }) {
                 content(company.map { whole.part(for: $0) } ?? whole)
             } else {
-                ContentUnavailableView("Removed from the queue", systemImage: "tray")
+                EmptyScreen(title: "Removed from the queue")
             }
         }
         .paperScreen()
@@ -812,18 +829,18 @@ struct BatchDetailView: View {
             }
         }
         let showsCompany = batch.companies.count > 1
-        return List {
+        return PlainColumn {
             BatchHeader(batch: batch)
-                .cardRow(top: 4, bottom: 6)
+                .plainRow(top: 4, bottom: 6)
 
             SavedTemplatesSection(batch: batch) { viewingTemplate = $0 }
 
-            Section {
+            Group {
+                GroupHeader(title: "Mails", count: batch.mails.count)
                 SegmentedSelector(segments: [
-                    (.all, "All"), (.waiting, "To Go"), (.sent, "Sent"),
-                    (.failed, batch.failed > 0 ? "Failed \(batch.failed)" : "Failed")
-                ], selection: $filter)
-                    .cardRow(top: 2, bottom: 6)
+                    (.all, "All"), (.waiting, "To Go"), (.sent, "Sent"), (.failed, "Failed")
+                ], counts: [.failed: batch.failed], selection: $filter)
+                    .plainRow(top: 2, bottom: 6)
 
                 ForEach(mails) { mail in
                     QueuedMailRow(mail: mail, showsCompany: showsCompany,
@@ -833,7 +850,7 @@ struct BatchDetailView: View {
                             Haptics.tap(0.5)
                             previewing = mail
                         }
-                        .cardRow(top: 4, bottom: 4)
+                        .plainRow(top: 4, bottom: 4)
                         // Taking one person out: they won't be mailed. Not for
                         // mail that's gone, or may have (cut off mid-send).
                         .swipeActions(edge: .trailing) {
@@ -848,21 +865,11 @@ struct BatchDetailView: View {
                 }
 
                 if mails.isEmpty {
-                    InlineEmptyState(title: filter == .failed ? "Nothing failed" : "Nothing here",
-                                     systemImage: filter == .failed ? "checkmark.circle" : "tray")
-                        .cardRow()
+                    InlineEmptyState(title: filter == .failed ? "Nothing failed" : "Nothing here")
+                        .plainRow()
                 }
-            } header: {
-                SectionLabel(title: "Mails", systemImage: "envelope.fill", count: batch.mails.count)
-                    .padding(.horizontal, Theme.Space.gutter)
-                    .padding(.top, 8)
-                    .padding(.bottom, 2)
-                    .listRowInsets(EdgeInsets())
             }
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
         }
-        .cardList()
         .animation(Theme.Motion.snappy, value: batch.mails.map(\.id))
         .navigationTitle(batch.companiesLabel)
         .toolbar {
@@ -887,13 +894,14 @@ struct BatchDetailView: View {
                         .disabled(phase.isRunning)
                 } label: {
                     Image(systemName: "ellipsis")
+                        .foregroundStyle(.ink)
                 }
                 .accessibilityLabel("More actions")
             }
         }
         .uniformDeleteAlert(title: batch.pending > 0 ? "Remove this batch?" : "Remove from the queue?",
                             message: batch.pending > 0
-                                ? "The \(batch.pending) mail\(batch.pending == 1 ? "" : "s") still to go won't be sent. Mail already sent stays sent."
+                                ? "The \(batch.pending) mail\(batch.pending == 1 ? "" : "s") still to go won't be sent."
                                 : "Mail already sent stays sent; only this record of the batch goes.",
                             confirmLabel: "Remove",
                             isPresented: $confirmingRemove) {
@@ -905,11 +913,24 @@ struct BatchDetailView: View {
             }
             dismiss()
         }
-        .sheet(item: $previewing) { mail in
-            QueuedMailPreview(mail: mail, batch: batch)
+        .sheet(item: $previewing, onDismiss: {
+            if let pendingCompany { showCompany(of: pendingCompany) }
+            pendingCompany = nil
+        }) { mail in
+            QueuedMailPreview(mail: mail, batch: batch) {
+                pendingCompany = mail
+                previewing = nil
+            }
         }
         .navigationDestination(item: $viewingTemplate) { id in
             SavedTemplateView(batch: batch, templateID: id)
+        }
+    }
+
+    /// The page of the company a mail is going to.
+    private func showCompany(of mail: QueuedMail) {
+        Task {
+            if let id = await jobStore.companyID(ofContact: mail.id) { router.openCompany(id) }
         }
     }
 
@@ -993,8 +1014,7 @@ private struct BatchHeader: View {
     }
 }
 
-/// One person in a batch, and where their mail has got to — set like a
-/// contact on a company's page.
+/// One person in a batch, and where their mail has got to.
 private struct QueuedMailRow: View {
     let mail: QueuedMail
     /// The batch spans companies, so each row says whose.
@@ -1002,56 +1022,44 @@ private struct QueuedMailRow: View {
     let isSending: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
-            MonogramAvatar(text: mail.displayName, size: Theme.Avatar.small)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
-                    Text(mail.displayName)
-                        .font(.headline)
-                        .foregroundStyle(.ink)
-                        .lineLimit(1)
-                    if mail.override != nil {
-                        Image(systemName: "pencil")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.inkFaint)
-                            .accessibilityLabel("Written by hand")
-                    }
-                }
-                Text(showsCompany ? "\(mail.recipient) · \(mail.company)" : mail.recipient)
-                    .font(.caption)
-                    .foregroundStyle(.inkMuted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if case .failed(let reason) = mail.status {
-                    Text(QueuedMail.explain(reason))
-                        .font(.caption)
-                        .foregroundStyle(.statusInvalid)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        PlainLine(title: mail.displayName,
+                  detail: showsCompany ? "\(mail.recipient) · \(mail.company)" : mail.recipient,
+                  note: failure) {
+            HaloMark(text: mail.displayName)
+        } trailing: {
+            if mail.override != nil {
+                Image(systemName: "pencil")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.inkFaint)
+                    .accessibilityLabel("Written by hand")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             status
         }
-        .padding(12)
-        .panelAccented(mail.status.isFailed ? .statusInvalid : nil)
+        .padding(.vertical, 12)
+        .scrollsInAndOut()
+    }
+
+    private var failure: String? {
+        guard case .failed(let reason) = mail.status else { return nil }
+        return QueuedMail.explain(reason)
     }
 
     @ViewBuilder
     private var status: some View {
         switch mail.status {
         case .pending:
-            StatusChip(text: "To go", systemImage: "clock", color: .inkMuted)
+            StatusTag(status: .toGo)
         case .sending:
             if isSending {
                 ProgressView().controlSize(.small)
             } else {
                 // Cut off mid-send: it's checked in Sent mail before it's retried.
-                StatusChip(text: "Checking", systemImage: "questionmark.circle", color: .kraft)
+                StatusTag(status: .checking)
             }
         case .sent:
-            StatusChip(text: "Sent", systemImage: "checkmark", color: .statusDone)
+            StatusTag(status: .sent)
         case .failed:
-            StatusChip(text: "Failed", systemImage: "exclamationmark.triangle.fill", color: .statusInvalid)
+            StatusTag(status: .failed)
         }
     }
 }
@@ -1060,6 +1068,7 @@ private struct QueuedMailRow: View {
 private struct QueuedMailPreview: View {
     let mail: QueuedMail
     let batch: MailBatch
+    let onOpenCompany: () -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -1074,6 +1083,16 @@ private struct QueuedMailPreview: View {
                         Text(mail.recipient)
                             .font(.caption)
                             .foregroundStyle(.inkMuted)
+                    }
+                    Button(action: onOpenCompany) {
+                        HStack {
+                            Label(mail.company, systemImage: "building.2")
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.inkFaint)
+                        }
+                        .foregroundStyle(.ink)
                     }
                 }
                 Section("Status") {
@@ -1159,7 +1178,8 @@ private struct SavedTemplatesSection: View {
         let ids = batch.templates.keys.filter { used[$0] != nil }.sorted { name($0) < name($1) }
         let byHand = batch.mails.count { $0.override != nil }
         if !ids.isEmpty || byHand > 0 {
-            Section {
+            Group {
+                GroupHeader(title: "Written from", count: ids.count)
                 ForEach(ids, id: \.self) { id in
                     Button {
                         Haptics.tap(0.5)
@@ -1168,53 +1188,27 @@ private struct SavedTemplatesSection: View {
                         row(id, count: used[id]?.count ?? 0)
                     }
                     .buttonStyle(CardPress())
-                    .cardRow(top: 4, bottom: 4)
+                    .plainRow(top: 4, bottom: 4)
                 }
                 if byHand > 0 {
                     Label(byHand == 1 ? "1 mail written by hand" : "\(byHand) mails written by hand", systemImage: "pencil")
                         .font(.caption)
                         .foregroundStyle(.inkMuted)
                         .padding(.horizontal, 4)
-                        .cardRow(top: 2, bottom: 4)
+                        .plainRow(top: 2, bottom: 4)
                 }
-            } header: {
-                SectionLabel(title: "Written from", systemImage: "doc.on.doc.fill", count: ids.count)
-                    .padding(.horizontal, Theme.Space.gutter)
-                    .padding(.top, 8)
-                    .padding(.bottom, 2)
-                    .listRowInsets(EdgeInsets())
             }
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
         }
     }
 
     private func row(_ id: MailTemplate.ID, count: Int) -> some View {
-        HStack(spacing: 12) {
-            IconTile(systemImage: "doc.text.fill", size: Theme.Avatar.small)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name(id))
-                    .font(.headline)
-                    .foregroundStyle(.ink)
-                    .lineLimit(1)
-                Text("\(count) mail\(count == 1 ? "" : "s") · saved \(batch.createdAt.activityPhrase)")
-                    .font(.caption)
-                    .foregroundStyle(.inkMuted)
-                    .lineLimit(1)
-                // On a line of its own, as a company card's chips are, so it
-                // never squeezes the line above.
-                if let change = SavedTemplateView.change(of: batch.templates[id], live: templateStore.templates.first { $0.id == id }) {
-                    StatusChip(text: change, systemImage: "pencil", color: .kraft)
-                        .padding(.top, 1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.inkFaint)
-        }
-        .padding(12)
-        .panel()
+        PlainLine(title: name(id),
+                  detail: "\(count) mail\(count == 1 ? "" : "s") · saved \(batch.createdAt.activityPhrase)",
+                  note: SavedTemplateView.change(of: batch.templates[id],
+                                                 live: templateStore.templates.first { $0.id == id })) {
+            HaloMark(symbol: "doc.text.fill", size: Theme.Avatar.large)
+        } trailing: {}
+        .padding(.vertical, 12)
         .contentShape(.rect)
     }
 
@@ -1250,13 +1244,12 @@ private struct SavedTemplateView: View {
             }
             if let saved {
                 Section("Subject") {
-                    Text(AttributedString.placeholdersLit(in: saved.subject.isEmpty ? "No subject" : saved.subject,
-                                                          font: .body.weight(.semibold)))
+                    ChipText(saved.subject.isEmpty ? "No subject" : saved.subject)
                         .textSelection(.enabled)
                 }
                 Section("Message") {
-                    Text(AttributedString.placeholdersLit(in: saved.content, font: .callout.weight(.semibold)))
-                        .font(.callout)
+                    ChipText(saved.content, style: .callout)
+                        .lineSpacing(4)
                         .textSelection(.enabled)
                 }
             }

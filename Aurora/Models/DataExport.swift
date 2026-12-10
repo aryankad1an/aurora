@@ -24,7 +24,7 @@ struct DataExport {
     /// The figures the export screen shows before anything is saved.
     var summary: [(label: String, count: Int)] {
         [("Companies", companies.count), ("Contacts", contacts.count), ("Hiring sources", sources.count),
-         ("Sent mails", sends.count), ("Templates", templates.count), ("Companies on Home", tracked.count)]
+         ("Sent mails", sends.count), ("Templates", templates.count), ("Favourites", tracked.count)]
     }
 
     /// Contacts with their company's name beside its id, so the sheet reads on

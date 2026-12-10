@@ -180,7 +180,7 @@ struct CompanyFormView: View {
                     try? await Task.sleep(for: .milliseconds(400))
                     focus = .name
                 }
-            TextField("Sector (optional)", text: $draft.sector)
+            TextField("Sector", text: $draft.sector)
                 .textInputAutocapitalization(.words)
                 .focused($focus, equals: .sector)
                 .submitLabel(.next)
@@ -234,8 +234,6 @@ struct CompanyFormView: View {
             }
         } header: {
             Text("Also known as")
-        } footer: {
-            Text("Searching any of these finds this company.")
         }
     }
 
@@ -293,7 +291,7 @@ struct CompanyFormView: View {
                     Text("Logo")
                         .font(.headline)
                         .foregroundStyle(.ink)
-                    Text(logoNote ?? (logoURL == nil ? "None yet — the monogram is shown." : "The company's own icon, from its website."))
+                    Text(logoNote ?? (logoURL == nil ? "None yet" : "From its website"))
                         .font(.caption)
                         .foregroundStyle(.inkMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -370,11 +368,11 @@ struct CompanyFormView: View {
             }
         } footer: {
             if linksUnavailable {
-                Text("Couldn't load them, so they can't be changed right now. The rest saves as usual.")
+                Text("Couldn't load these, so they can't be changed right now.")
             } else {
                 Text(companyID.flatMap { jobStore.companyLinks[$0]?.isImported } == true
-                     ? "These came with a vault you imported. Saving keeps a copy in yours."
-                     : "Sealed with your vault's key, so only you and anyone you've given its code and private key can see them.")
+                     ? "Imported. Saving keeps a copy in your own."
+                     : "Encrypted. Only you and people you share with can see them.")
             }
         }
         .disabled(!linksReady)
@@ -448,10 +446,6 @@ struct CompanyFormView: View {
             }
         } header: {
             Text("Fresher hiring")
-        } footer: {
-            Text(draft.isFresher
-                 ? "Shown on the company's screen. The Freshers filter in Companies lists every company marked here; its routes decide which route filter it's under."
-                 : "Mark it to show it under the Freshers filter, with how it hires freshers.")
         }
     }
 
@@ -663,7 +657,7 @@ struct CompanyFormView: View {
                 }
             }
         } footer: {
-            Text("Add, correct or invalidate the posts and write-ups behind this company's fresher hiring. Those changes save as you make them, for every user.")
+            Text("Changes here save as you make them.")
         }
         .task(id: companyID) { await jobStore.loadSources(companyID: companyID) }
     }
@@ -736,9 +730,9 @@ struct CompanyFormView: View {
         } header: {
             Text("Mail domains")
         } footer: {
-            Text(SupabaseAPI.domainsColumnMissing
-                 ? "Domains can't be saved until the database has been updated — run the “companies.domains” migration from the README."
-                 : "New contacts with these addresses are suggested for this company. A company can have several.")
+            if SupabaseAPI.domainsColumnMissing {
+                Text("Domains can't be saved until the database has been updated — run the “companies.domains” migration from the README.")
+            }
         }
     }
 

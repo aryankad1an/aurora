@@ -4,7 +4,7 @@ import Foundation
 /// shared catalog. Contacts belong to vaults and are sealed (see `Sealing`):
 /// every request that brings contacts back asks only for the vaults this
 /// account can read (`readableContacts`), and each row is opened on the phone.
-/// Each user's Home selection (`tracked_companies`), sent records
+/// Each user's favourites (`tracked_companies`), sent records
 /// (`mail_sends`), profile and templates are rows keyed by their Gmail
 /// address, with their private parts sealed under the account key.
 enum SupabaseAPI {
@@ -45,6 +45,25 @@ enum SupabaseAPI {
             alsoKnownAsColumnMissing = !probe.hasAlsoKnownAs
         }
         return try decoder.decode([Job].self, from: data)
+    }
+
+    /// Every company with someone this account can read, light enough to fetch
+    /// whole: the list's A–Z index. The server caps a reply at 1000 rows.
+    static func fetchCatalogIndex() async throws -> [CatalogRow] {
+        let page = 1000
+        var rows: [CatalogRow] = []
+        while true {
+            let data = try await send(makeRequest(path: "companies", query: [
+                URLQueryItem(name: "select", value: "id,name,sector,recruiters!inner(id,is_valid)"),
+                readableContacts(),
+                URLQueryItem(name: "order", value: "name,id"),
+                URLQueryItem(name: "limit", value: String(page)),
+                URLQueryItem(name: "offset", value: String(rows.count))
+            ]))
+            let batch = try await Task.detached { try JSONDecoder().decode([CatalogRow].self, from: data) }.value
+            rows += batch
+            guard batch.count == page else { return rows }
+        }
     }
 
     private struct ColumnProbe: Decodable {
@@ -229,11 +248,21 @@ enum SupabaseAPI {
         return try decoder.decode([Job].self, from: data).first
     }
 
-    // MARK: - Home selection (tracked companies, per user)
+    /// The company a contact is filed under.
+    static func companyID(ofContact id: Contact.ID) async throws -> String? {
+        struct Row: Decodable { let company_id: String? }
+        let data = try await send(makeRequest(path: "recruiters", query: [
+            URLQueryItem(name: "select", value: "company_id"),
+            URLQueryItem(name: "id", value: "eq.\(id)")
+        ]))
+        return try decoder.decode([Row].self, from: data).first?.company_id
+    }
+
+    // MARK: - Favourites (tracked companies, per user)
 
     /// This user's tracked companies (with contacts), resolved in one request:
     /// PostgREST embeds the `companies` row (and its `contacts`) for each
-    /// `tracked_companies` membership row, so the whole Home payload comes back in
+    /// `tracked_companies` membership row, so all the favourites come back in
     /// a single round trip. Sorted by name here since the join order isn't stable.
     static func fetchTrackedCompanies(userEmail: String) async throws -> [Job] {
         let request = makeRequest(path: "tracked_companies", query: [
@@ -262,7 +291,7 @@ enum SupabaseAPI {
         return try decoder.decode([Row].self, from: data).map(\.company_id)
     }
 
-    /// Track a company on this user's Home. Idempotent: upserts on the composite
+    /// Favourite a company. Idempotent: upserts on the composite
     /// primary key so re-adding an already-tracked company is a no-op.
     static func addTracked(userEmail: String, companyID: String) async throws {
         let body: [String: Any] = ["user_email": userEmail, "company_id": companyID]
@@ -271,7 +300,7 @@ enum SupabaseAPI {
                         onConflict: "user_email,company_id")
     }
 
-    /// Untrack a company from this user's Home.
+    /// Unfavourite a company.
     static func removeTracked(userEmail: String, companyID: String) async throws {
         try await write(method: "DELETE", path: "tracked_companies", query: [
             URLQueryItem(name: "user_email", value: "eq.\(userEmail)"),
@@ -337,7 +366,7 @@ enum SupabaseAPI {
     /// Build the Activity feed from the user's send history — one entry per
     /// send, so re-sending the same contact shows up as a separate row. Each
     /// contact's name/position and company are resolved (even for companies the
-    /// user no longer tracks, so history survives a Home removal). `sends` is the
+    /// user no longer tracks, so history survives unfavouriting). `sends` is the
     /// raw list from `fetchSends`, newest first.
     ///
     /// `held` are contacts the app already has in memory, by id: they're used as
@@ -1259,7 +1288,72 @@ enum SupabaseAPI {
 
     /// Parse a Postgres timestamptz, tolerating fractional seconds and the space
     /// separator Postgres sometimes emits instead of "T".
+    ///
+    /// Read digit by digit: a mail history is thousands of these, and putting
+    /// each through `ISO8601DateFormatter` held the launch up for over half a
+    /// second. The formatters are left for anything written another way.
     private static func parseTimestamp(_ string: String) -> Date? {
+        fastTimestamp(string) ?? formattedTimestamp(string)
+    }
+
+    /// `2026-10-20T08:15:30.123456+00:00`, to the millisecond. Nil for any other shape.
+    private static func fastTimestamp(_ string: String) -> Date? {
+        let bytes = Array(string.utf8)
+        var at = 0
+        func number(_ digits: Int) -> Int? {
+            guard at + digits <= bytes.count else { return nil }
+            var value = 0
+            for byte in bytes[at..<(at + digits)] {
+                guard (48...57).contains(byte) else { return nil }
+                value = value * 10 + Int(byte - 48)
+            }
+            at += digits
+            return value
+        }
+        func skip(_ marks: String) -> Bool {
+            guard at < bytes.count, marks.utf8.contains(bytes[at]) else { return false }
+            at += 1
+            return true
+        }
+        guard let year = number(4), skip("-"), let month = number(2), skip("-"), let day = number(2),
+              skip("T "), let hour = number(2), skip(":"), let minute = number(2), skip(":"),
+              let second = number(2), year >= 1970, (1...12).contains(month), (1...31).contains(day),
+              hour < 24, minute < 60, second < 60 else { return nil }
+
+        var milliseconds = 0
+        if skip(".") {
+            var place = 100
+            var digits = 0
+            while let digit = number(1) {
+                milliseconds += digit * place
+                place /= 10
+                digits += 1
+            }
+            guard digits > 0 else { return nil }
+        }
+
+        var offset = 0
+        if !skip("Z") {
+            guard at < bytes.count else { return nil }
+            let sign = bytes[at] == UInt8(ascii: "-") ? -1 : 1
+            guard skip("+-"), let hours = number(2) else { return nil }
+            _ = skip(":")
+            offset = sign * (hours * 3600 + (number(2) ?? 0) * 60)
+        }
+        guard at == bytes.count else { return nil }
+
+        // Days since 1970, counting years from March so a leap day falls last.
+        let shifted = month <= 2 ? year - 1 : year
+        let era = shifted / 400
+        let yearOfEra = shifted - era * 400
+        let dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        let days = era * 146_097 + dayOfEra - 719_468
+        let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset
+        return Date(timeIntervalSince1970: Double(seconds) + Double(milliseconds) / 1000)
+    }
+
+    private static func formattedTimestamp(_ string: String) -> Date? {
         let normalized = string.replacingOccurrences(of: " ", with: "T")
         if let date = fractionalFormatter.date(from: normalized) { return date }
         let plain = plainFormatter
@@ -1312,7 +1406,7 @@ enum SupabaseError: LocalizedError {
 
 extension Error {
     /// True when a request was cancelled (e.g. a view-driven reload was
-    /// interrupted by a tab switch) — never a real failure worth surfacing.
+    /// interrupted by leaving a screen) — never a real failure worth surfacing.
     var isCancellation: Bool {
         self is CancellationError || (self as? URLError)?.code == .cancelled
     }

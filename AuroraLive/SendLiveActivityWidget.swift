@@ -408,8 +408,7 @@ private struct Tile: View {
     }
 }
 
-/// The mark for what's happening. While a mail is on its way it's Aurora's
-/// own mark, the line rising out of its striped sun to its bead.
+/// The mark for what's happening. While a mail is on its way it's Aurora's own.
 private struct Glyph: View {
     let phase: SendActivityAttributes.ContentState.Phase
     let style: Style
@@ -419,7 +418,7 @@ private struct Glyph: View {
         if phase == .sending {
             // A touch larger than a symbol at the same point size, whose ink
             // doesn't fill its box the way the mark's square does.
-            AuroraMark(accent: style.accent, bead: .white, line: .white.opacity(0.4))
+            AuroraMark(ink: .white, lights: [style.accent])
                 .frame(width: size * 1.45, height: size * 1.45)
         } else {
             Image(systemName: symbol)

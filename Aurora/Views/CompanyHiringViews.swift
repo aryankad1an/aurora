@@ -1,44 +1,13 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Badges
-
-/// The mark a fresher-hiring company wears on its logo: a cap on the reply
-/// green, ringed in the card's paper so it reads as stuck to the tile's corner.
-struct FresherBadge: View {
-    var isOpenNow = false
-    var size: CGFloat = 16
-
-    var body: some View {
-        Image(systemName: "graduationcap.fill")
-            .font(.system(size: size * 0.5, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(isOpenNow ? Color.statusDone : Color.slate, in: Circle())
-            .overlay(Circle().strokeBorder(Color.paperRaised, lineWidth: 1.5))
-            .accessibilityLabel(isOpenNow ? "Hiring freshers now" : "Hires freshers")
-    }
-}
-
-extension View {
-    /// The fresher badge on a logo's corner, when the company hires freshers.
-    func fresherBadge(for job: Job, size: CGFloat = 16) -> some View {
-        overlay(alignment: .bottomTrailing) {
-            if job.isFresher {
-                FresherBadge(isOpenNow: job.isOpenNow, size: size)
-                    .offset(x: size * 0.3, y: size * 0.3)
-                    .transition(.scale.combined(with: .opacity))
-            }
-        }
-    }
-}
+// MARK: - Chips
 
 /// A small labelled chip: a fact about a company or a source.
 struct TagChip: View {
     let text: String
     var systemImage: String?
     var tint: Color = .inkMuted
-    var filled = true
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -58,11 +27,7 @@ struct TagChip: View {
             // A capsule's ends cut into the first line of a chip that wraps; half a
             // one-line chip's height still reads as a capsule.
             let shape = RoundedRectangle(cornerRadius: typeSize.isAccessibilitySize ? 14 : 12, style: .continuous)
-            if filled {
-                shape.fill(tint.opacity(0.13))
-            } else {
-                shape.strokeBorder(tint.opacity(0.45), lineWidth: 1)
-            }
+            shape.fill(tint.opacity(0.16))
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -83,16 +48,14 @@ extension HiringRoute {
 // MARK: - The company screen's hiring card
 
 /// Where to apply and what it pays: the company's website and careers page as
-/// two tiles, then, in one quiet block under them, the package its valid
-/// sources state, how it hires freshers, and what it is. The block is plain
-/// label and value rows (no icons, chips or headings), so it reads at a
-/// glance; everything that's unknown is simply left out.
+/// two tiles, then the package its valid sources state, how it hires
+/// freshers, and what it is, in plain label and value rows. Everything that's
+/// unknown is simply left out, and with nothing known so is the card.
 struct HiringPanel: View {
     let job: Job
     let sources: [CompanySource]?
     /// Its LinkedIn, X and Facebook pages, from the vault; nil until loaded.
     var socialLinks: KeyRing.CompanyLinks?
-    var onEdit: () -> Void
     var onShowSources: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -103,32 +66,43 @@ struct HiringPanel: View {
             ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
         let facts = factList
         let showsPackage = job.isFresher || !package.isEmpty
-        VStack(alignment: .leading, spacing: 12) {
-            links {
-                LinkTile(title: "Website", systemImage: "globe", url: job.websiteLink,
-                         provenance: LinkProvenance.label(job.websiteSource), onAdd: onEdit)
-                LinkTile(title: "Careers", systemImage: "briefcase.fill", url: job.careersLink,
-                         provenance: LinkProvenance.label(job.careersSource), onAdd: onEdit)
-            }
-            if let shown = socialLinks?.shown, !shown.isEmpty {
-                SocialLinksRow(links: shown)
-            }
-
-            if showsPackage || !facts.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    if showsPackage { packageRow(package) }
-                    ForEach(facts, id: \.label) { fact in
-                        FactRow(label: fact.label) { fact.value }
+        let website = job.websiteLink, careers = job.careersLink
+        let hasLinks = website != nil || careers != nil
+        let hasFacts = showsPackage || !facts.isEmpty
+        if hasLinks || hasFacts || !(socialLinks?.shown ?? []).isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                if hasLinks {
+                    links {
+                        if let website {
+                            LinkTile(title: "Website", systemImage: "globe", url: website,
+                                     provenance: LinkProvenance.label(job.websiteSource))
+                        }
+                        if let careers {
+                            LinkTile(title: "Careers", systemImage: "briefcase", url: careers,
+                                     provenance: LinkProvenance.label(job.careersSource))
+                        }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .insetPanel()
+                if let shown = socialLinks?.shown, !shown.isEmpty {
+                    SocialLinksRow(links: shown)
+                }
+
+                if hasFacts {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if showsPackage { packageRow(package) }
+                        ForEach(facts, id: \.label) { fact in
+                            FactRow(label: fact.label) { fact.value }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .insetPanel()
+                }
             }
+            .padding(16)
+            .panel()
         }
-        .padding(16)
-        .panel()
     }
 
     /// The package, which opens the sources it comes from.
@@ -200,7 +174,7 @@ private struct SocialLinksRow: View {
                     Haptics.tap()
                     openURL(link.url)
                 } label: {
-                    TagChip(text: link.title, systemImage: "arrow.up.right", tint: .clay)
+                    TagChip(text: link.title, systemImage: "arrow.up.right", tint: .inkMuted)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(link.title) page")
@@ -241,74 +215,56 @@ private struct FactRow<Value: View>: View {
 }
 
 /// A link as a tile: what it is, where it goes. Opens in the browser; held, it
-/// says where the link came from and offers to copy it. A missing link is a
-/// dashed tile that opens the editor.
+/// says where the link came from and offers to copy it.
 private struct LinkTile: View {
     let title: String
     let systemImage: String
-    let url: URL?
+    let url: URL
     let provenance: String?
-    var onAdd: () -> Void
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         Button {
             Haptics.tap()
-            if let url { openURL(url) } else { onAdd() }
+            openURL(url)
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: url == nil ? "plus" : systemImage)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(url == nil ? Color.inkFaint : Color.clay)
-                    .frame(width: 30, height: 30)
-                    .background((url == nil ? Color.inkFaint : Color.clay).opacity(0.12), in: .circle)
+                Image(systemName: systemImage)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.ink)
+                    .frame(width: 24)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(url == nil ? Color.inkMuted : Color.ink)
-                    Text(url.map(CompanyLink.display) ?? "Add")
+                        .foregroundStyle(.ink)
+                    Text(CompanyLink.display(url))
                         .font(.caption)
-                        .foregroundStyle(url == nil ? Color.inkFaint : Color.inkMuted)
+                        .foregroundStyle(.inkMuted)
                         .lineLimit(1)
                         // The host leads and the path is what gives way: cut in the
                         // middle, a careers link read "adobe…ienced".
                         .truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if url != nil {
-                    Image(systemName: "arrow.up.right")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.inkFaint)
-                }
             }
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: Theme.Radius.inner, style: .continuous)
-                if url == nil {
-                    shape.strokeBorder(Color.inkFaint.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                } else {
-                    shape.fill(Color.paperSunken)
-                }
-            }
+            .insetPanel()
             .contentShape(.rect)
         }
         .buttonStyle(CardPress())
         .contextMenu {
-            if let url {
-                // Where the link came from heads its actions.
-                Section(provenance.map { "Found via \($0)" } ?? "") {
-                    Button { openURL(url) } label: { Label("Open", systemImage: "safari") }
-                    Button {
-                        UIPasteboard.general.url = url
-                        Haptics.success()
-                    } label: { Label("Copy Link", systemImage: "doc.on.doc") }
-                }
+            // Where the link came from heads its actions.
+            Section(provenance.map { "Found via \($0)" } ?? "") {
+                Button { openURL(url) } label: { Label("Open", systemImage: "safari") }
+                Button {
+                    UIPasteboard.general.url = url
+                    Haptics.success()
+                } label: { Label("Copy Link", systemImage: "doc.on.doc") }
             }
-            Button(action: onAdd) { Label("Edit", systemImage: "pencil") }
         }
-        .accessibilityLabel(url == nil ? "Add \(title.lowercased())" : "\(title), \(url.map(CompanyLink.display) ?? "")")
-        .accessibilityHint(url == nil ? "Opens Edit Company" : (provenance.map { "Found via \($0). Opens in the browser." } ?? "Opens in the browser"))
+        .accessibilityLabel("\(title), \(CompanyLink.display(url))")
+        .accessibilityHint(provenance.map { "Found via \($0). Opens in the browser." } ?? "Opens in the browser")
     }
 }
 
@@ -320,46 +276,25 @@ struct SourcesPreview: View {
     let sources: [CompanySource]?
     var onShowAll: () -> Void
     var onAdd: () -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let valid = (sources ?? []).filter(\.isValid).sortedForDisplay()
-        let invalid = (sources ?? []).count - valid.count
         VStack(alignment: .leading, spacing: 10) {
-            // The action drops under the heading at accessibility sizes, where beside
-            // it "See All" was cut to "See…".
-            (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                                          : AnyLayout(HStackLayout(spacing: 12))) {
-                Image(systemName: "doc.text.magnifyingglass")
-                    .font(.body)
-                    .foregroundStyle(Color.clay)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Sources")
-                        .font(.headline)
-                        .foregroundStyle(Color.ink)
-                    Text(subtitle(valid: valid.count, invalid: invalid))
-                        .font(.caption)
-                        .foregroundStyle(Color.inkMuted)
-                        .lineLimit(1)
-                }
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            HStack(spacing: 12) {
+                Text("Sources")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.inkMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if sources == nil {
                     ProgressView().controlSize(.small)
                 } else if (sources ?? []).isEmpty {
-                    Button("Add", systemImage: "plus", action: onAdd)
+                    Button("Add", action: onAdd)
                         .font(.subheadline.weight(.semibold))
                         .buttonStyle(.borderless)
-                        .tint(.clay)
                 } else {
-                    Button(action: onShowAll) {
-                        HStack(spacing: 3) {
-                            Text("See All")
-                            Image(systemName: "chevron.right").font(.caption.weight(.bold))
-                        }
+                    Button("See All", action: onShowAll)
                         .font(.subheadline.weight(.semibold))
-                    }
-                    .buttonStyle(.borderless)
-                    .tint(.clay)
+                        .buttonStyle(.borderless)
                 }
             }
             ForEach(valid.prefix(3)) { source in
@@ -373,12 +308,6 @@ struct SourcesPreview: View {
         .panel()
     }
 
-    private func subtitle(valid: Int, invalid: Int) -> String {
-        guard sources != nil else { return "Loading…" }
-        if valid + invalid == 0 { return "Nothing on file yet" }
-        let base = "\(valid) valid"
-        return invalid == 0 ? base : base + " · \(invalid) invalid"
-    }
 }
 
 /// One source: its route as a tile, the role, where and when it was seen, and
@@ -397,7 +326,7 @@ struct SourceRowContent: View {
     var body: some View {
         let route = source.hiringRoute
         HStack(alignment: .top, spacing: 12) {
-            IconTile(systemImage: route?.systemImage ?? "doc.text",
+            HaloMark(symbol: route?.systemImage ?? "doc.text",
                      tint: source.isValid ? (route?.tint ?? Color.inkMuted) : Color.inkFaint,
                      size: compact ? 32 : Theme.Avatar.small)
             VStack(alignment: .leading, spacing: 4) {
@@ -411,16 +340,10 @@ struct SourceRowContent: View {
                     .foregroundStyle(.inkMuted)
                     .lineLimit(compact ? 1 : 2)
                 if !compact || source.package != nil || !source.isValid {
-                    HStack(spacing: 6) {
-                        if !source.isValid {
-                            InvalidPill()
-                        }
-                        if let package = source.package {
-                            StatusChip(text: package, systemImage: "indianrupeesign", color: source.isValid ? Color.clay : Color.inkFaint)
-                        }
-                        if !compact, let route {
-                            StatusChip(text: route.title, systemImage: route.systemImage, color: .inkMuted)
-                        }
+                    // Side by side, or stacked where large text leaves no room.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { chips }
+                        VStack(alignment: .leading, spacing: 4) { chips }
                     }
                 }
             }
@@ -434,6 +357,19 @@ struct SourceRowContent: View {
         }
         .opacity(source.isValid ? 1 : 0.7)
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var chips: some View {
+        if !source.isValid {
+            InvalidPill()
+        }
+        if let package = source.package {
+            StatusChip(text: package, systemImage: "banknote", color: source.isValid ? Color.clay : Color.inkFaint)
+        }
+        if !compact, let route = source.hiringRoute {
+            StatusChip(text: route.title, systemImage: route.systemImage, color: .inkMuted)
+        }
     }
 }
 
@@ -471,9 +407,8 @@ struct CompanySourcesView: View {
                     .cardRow(top: 8, bottom: 6)
                 if all.contains(where: { !$0.isValid }) {
                     SegmentedSelector(segments: [
-                        (.valid, "Valid \(valid.count)"),
-                        (.invalid, "Invalid \(invalid.count)")
-                    ], selection: $group)
+                        (.valid, "Valid"), (.invalid, "Invalid")
+                    ], counts: [.valid: valid.count, .invalid: invalid.count], selection: $group)
                         .cardRow(top: 4, bottom: 6)
                 }
             }
@@ -482,24 +417,14 @@ struct CompanySourcesView: View {
                     LoadingRow().cardRow()
                 } else if SupabaseAPI.sourcesTableMissing {
                     InlineEmptyState(title: "Sources need a database update",
-                                     systemImage: "externaldrive.badge.exclamationmark",
-                                     message: "Run the fresher-hiring migration from the README in the Supabase SQL editor.")
+                                     message: "Run the fresher-hiring migration from the README.")
                         .cardRow()
                 } else if shown.isEmpty {
-                    InlineEmptyState(title: query.isEmpty ? (group == .invalid ? "No invalid sources" : "No sources yet") : "No matches",
-                                     systemImage: query.isEmpty ? "doc.text.magnifyingglass" : "magnifyingglass",
-                                     message: query.isEmpty ? "Add a job post, an offer write-up or a placement page that shows this company hiring freshers." : "No source mentions “\(query)”.")
+                    InlineEmptyState(title: !query.isEmpty ? "No results" : (group == .invalid ? "No invalid sources" : "No sources yet"))
                         .cardRow()
                 } else {
                     ForEach(shown) { source in
                         row(source)
-                    }
-                    if group == .invalid {
-                        Text("Wrong, dead or not about freshers. Invalid sources don't count toward the stated package. Swipe right to put one back.")
-                            .font(.footnote)
-                            .foregroundStyle(.inkMuted)
-                            .padding(.horizontal, 4)
-                            .cardRow(top: 4, bottom: 12)
                     }
                 }
             }
@@ -508,14 +433,14 @@ struct CompanySourcesView: View {
         .paperScreen()
         .animation(Theme.Motion.snappy, value: shown.map(\.id))
         .animation(nil, value: searchText)
-        .navigationTitle("Sources")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, prompt: "Search roles, places, sources")
+        .pageTitle("Sources")
+        .barSearch($searchText)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Add Source", systemImage: "plus") {
                     editing = CompanySource(companyID: companyID)
                 }
+                .tint(.ink)
                 .disabled(SupabaseAPI.sourcesTableMissing)
             }
         }
@@ -527,7 +452,7 @@ struct CompanySourcesView: View {
         .uniformDeleteAlert(
             item: $pendingDelete,
             title: { _ in "Delete this source?" },
-            message: "It's removed for every user. Marking it invalid keeps it on record instead. This can't be undone."
+            message: "Gone for good, for every user."
         ) { source in
             Task { await jobStore.deleteSources([source]) }
         }
@@ -710,7 +635,7 @@ struct SourceEditorView: View {
                 Section("What it shows") {
                     Picker("Route", selection: $draft.route) {
                         ForEach(HiringRoute.ordered) { route in
-                            Label(route.title, systemImage: route.systemImage).tag(route.rawValue)
+                            Text(route.title).tag(route.rawValue)
                         }
                         if HiringRoute(rawValue: draft.route) == nil {
                             Text(draft.route).tag(draft.route)
@@ -735,8 +660,6 @@ struct SourceEditorView: View {
                     TextField("As written, if a range (e.g. ₹4–4.5L)", text: text(\.packageText))
                 } header: {
                     Text("Stated package")
-                } footer: {
-                    Text("Lakh rupees a year. Only valid sources count toward the company's stated package.")
                 }
                 Section {
                     TextField("Link to the post or write-up", text: $url)
@@ -748,7 +671,7 @@ struct SourceEditorView: View {
                     if hasDate {
                         DatePicker("Posted", selection: $date, in: ...Date(), displayedComponents: .date)
                     }
-                    TextField("Snapshot link (optional)", text: $proofURL)
+                    TextField("Snapshot link", text: $proofURL)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()

@@ -20,7 +20,7 @@ enum WritingAction: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The title on a quick-fix tile, where "Make" on four of them is noise.
+    /// The title in the list of them, where "Make" on four of them is noise.
     var shortTitle: String {
         switch self {
         case .friendlier: "Friendlier"

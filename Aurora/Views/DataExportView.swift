@@ -33,8 +33,8 @@ struct DataExportView: View {
 
         var detail: String {
             switch self {
-            case .json: "One file with every table, every column. Best for keeping a backup or loading into another tool."
-            case .csv: "A .zip of CSV files, one per table — opens in Numbers, Excel or Google Sheets."
+            case .json: "One file, best as a backup."
+            case .csv: "For Numbers, Excel or Google Sheets."
             }
         }
 
@@ -44,22 +44,6 @@ struct DataExportView: View {
     var body: some View {
         NavigationStack {
             PaperForm {
-                Section {
-                    HStack(spacing: 14) {
-                        IconTile(systemImage: "square.and.arrow.down.on.square.fill", tint: .clay, size: 52)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Export your data")
-                                .displayFont(20)
-                                .foregroundStyle(.ink)
-                            Text("A copy of the database, saved where you choose. Nothing is changed or deleted.")
-                                .font(.caption)
-                                .foregroundStyle(.inkMuted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-
                 Section {
                     if let snapshot {
                         ForEach(snapshot.summary, id: \.label) { item in
@@ -83,10 +67,6 @@ struct DataExportView: View {
                                 .foregroundStyle(.inkMuted)
                         }
                     }
-                } header: {
-                    Text("What's included")
-                } footer: {
-                    Text("The shared catalog — companies, their contacts and hiring sources — and your own sent mails, templates, profile and Home list. Other people's mail and templates aren't included.")
                 }
 
                 Section {
@@ -100,25 +80,8 @@ struct DataExportView: View {
                 }
 
                 Section {
-                    Button {
-                        prepare()
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isPreparing {
-                                ProgressView().tint(.white)
-                            } else {
-                                Label("Choose Where to Save…", systemImage: "folder.badge.plus")
-                                    .font(.body.weight(.semibold))
-                            }
-                            Spacer()
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .filledButton()
-                    .disabled(snapshot == nil || isPreparing)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
+                    FormButton(title: "Save to…", isBusy: isPreparing) { prepare() }
+                        .disabled(snapshot == nil || isPreparing)
                 } footer: {
                     if let savedName {
                         Label("Saved “\(savedName)”.", systemImage: "checkmark.circle.fill")
@@ -131,12 +94,12 @@ struct DataExportView: View {
             .navigationTitle("Export Data")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
             }
             .task { await gather() }
-            .messageAlert("Export Saved", message: savedMessage) { savedMessage = nil }
+            .messageAlert("Export Saved", message: savedMessage, tone: .good) { savedMessage = nil }
             .onChange(of: format) {
                 savedName = nil
                 saveError = nil

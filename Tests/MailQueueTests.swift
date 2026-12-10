@@ -471,6 +471,69 @@ struct MailQueueTests {
             expectEachOnce(world, "Checked for bounces along the way", many)
         }
 
+        print("Paused while checking for bounces")
+        do {
+            // The check takes as long as Gmail does; Pause doesn't.
+            let world = World()
+            let queue = world.openQueue()
+            queue.onBounceCheck = { _ in
+                try? await Task.sleep(for: .seconds(5))
+                return 0
+            }
+            let many = (1...60).map { "p\($0)@acme.com" }
+            queue.enqueue(batch(many))
+            await until { queue.step == .checkingBounces }
+            queue.pauseQueue()
+            expect(await until(1) { !queue.isRunning }, "Pause mid-check stops the run at once")
+            expect(queue.isHeld && !queue.isStopping, "the queue is paused, not left pausing")
+            expect(world.gmail.sentBox.count == 50, "nothing sent while paused")
+
+            queue.playQueue()
+            expect(await until { queue.batches.allSatisfy(\.isFinished) }, "it carries on when played")
+            await until { queue.step == .checkingBounces }
+            expect(queue.isSettling, "with everything sent, it's only checking")
+            queue.skipCheck()
+            expect(await until(1) { !queue.isRunning }, "Skip ends the last check at once")
+            expect(queue.batches.allSatisfy { !$0.isPaused }, "and leaves nothing paused")
+            expectEachOnce(world, "Paused and skipped a check", many)
+        }
+        do {
+            let world = World()
+            let queue = world.openQueue()
+            queue.onBounceCheck = { _ in
+                try? await Task.sleep(for: .seconds(5))
+                return 0
+            }
+            let many = (1...60).map { "p\($0)@acme.com" }
+            queue.enqueue(batch(many))
+            await until { queue.step == .checkingBounces }
+            // A change of mind, before the run has stopped.
+            queue.pauseQueue()
+            queue.playQueue()
+            expect(!queue.isStopping, "played again at once, it isn't left pausing")
+            expect(await until { queue.batches.allSatisfy(\.isFinished) }, "and it carries on")
+            queue.skipCheck()
+            await until { !queue.isRunning }
+            expectEachOnce(world, "Paused and played mid-check", many)
+        }
+
+        print("Paused while looking for a mail in Sent")
+        do {
+            // Cut off mid-send, and Gmail's search is behind. Paused and played
+            // at once, the wait for the search isn't skipped.
+            let world = World()
+            var timing = fast
+            timing.searchSettle = 1
+            let queue = world.openQueue(timing: timing)
+            world.gmail.script = [.acceptThenDrop]
+            queue.enqueue(batch())
+            await until { if case .checkingSent = queue.step { true } else { false } }
+            queue.pauseQueue()
+            queue.playQueue()
+            await until { finished(queue) && queue.batches.allSatisfy(\.isFinished) }
+            expectEachOnce(world, "Paused and played while checking Sent")
+        }
+
         print("Stopped in the background")
         for drop in [false, true] {
             // iOS ends the background time with a mail in flight: the batch is

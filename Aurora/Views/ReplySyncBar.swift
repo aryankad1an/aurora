@@ -116,3 +116,8 @@ struct ReplySyncBar: View {
         .accessibilityHint(onOpenHistory != nil ? "Shows what each check of your mail did" : "")
     }
 }
+
+extension ReplySync {
+    /// The last check didn't work, or can't until something's put right.
+    var hasProblem: Bool { needsMigration || needsReconnect || (errorMessage != nil && !isSyncing) }
+}

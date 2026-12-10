@@ -86,7 +86,7 @@ enum RouteCategory: String, CaseIterable, Hashable {
     }
 }
 
-/// Which slice of the catalog the Companies tab lists. Every scope but `all`
+/// Which slice of the catalog the main list shows. Every scope but `all`
 /// is a fresher-hiring one, filtered by the server so it pages like the rest.
 enum CatalogScope: String, CaseIterable, Identifiable, Hashable {
     case all, fresher, offCampus, campusOrIntern, routeUnclear

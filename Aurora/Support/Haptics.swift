@@ -35,13 +35,6 @@ enum Haptics {
         light.prepare()
     }
 
-    /// A softer, rounder knock for things that *appear* rather than respond —
-    /// a bar sliding up, a card popping in.
-    static func lift(_ intensity: CGFloat = 0.6) {
-        soft.impactOccurred(intensity: intensity)
-        soft.prepare()
-    }
-
     /// A firmer knock: you committed to something.
     static func press(_ intensity: CGFloat = 0.85) {
         medium.impactOccurred(intensity: intensity)
@@ -115,7 +108,6 @@ enum Haptics {
     }
 
     private static let light = UIImpactFeedbackGenerator(style: .light)
-    private static let soft = UIImpactFeedbackGenerator(style: .soft)
     private static let medium = UIImpactFeedbackGenerator(style: .medium)
     private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
     private static let selectionGenerator = UISelectionFeedbackGenerator()

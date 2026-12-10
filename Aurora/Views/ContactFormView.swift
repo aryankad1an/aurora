@@ -108,7 +108,7 @@ struct ContactFormView: View {
                         if case .existing(let job) = destination {
                             CompanyLogo(job: job, size: Theme.Avatar.small)
                         } else {
-                            MonogramAvatar(company: destinationName ?? "?", size: Theme.Avatar.small)
+                            HaloMark(company: destinationName ?? "?", size: Theme.Avatar.small)
                         }
                     }
                     .opacity(destination == nil ? 0.4 : 1)
@@ -197,11 +197,11 @@ struct ContactFormView: View {
         // No address yet matches no one, however many there are without one.
         if !emailKey.isEmpty, let selectedCompany,
            selectedCompany.contacts.contains(where: { $0.email.lowercased() == emailKey }) {
-            return "\(email) is already a contact at \(selectedCompany.company). Open them there to change their details."
+            return "\(email) is already at \(selectedCompany.company)."
         }
         guard let domain, matchedDomain == domain, !isLookingUp else {
             if !email.isEmpty, email.contains("@"), domain == nil {
-                return "Personal addresses don't identify a company, so pick one yourself."
+                return "A personal address. Choose their company."
             }
             return nil
         }
@@ -209,13 +209,13 @@ struct ContactFormView: View {
         case .existing(let job) where currentMatches.contains(where: { $0.id == job.id }):
             return "@\(domain) belongs to \(job.company)."
         case .existing(let job) where currentMatches.isEmpty:
-            return "@\(domain) is new to the database. It'll be added to \(job.company)'s domains."
-        case .existing(let job):
-            return "@\(domain) is used elsewhere, so it won't be added to \(job.company)'s domains."
+            return "@\(domain) will be added to \(job.company)."
+        case .existing:
+            return "@\(domain) belongs to another company."
         case .new(let name):
             return currentMatches.isEmpty ? "\(name) will be created with @\(domain)." : nil
         case nil:
-            return currentMatches.isEmpty ? "No company uses @\(domain) yet. Choose one, or create it." : nil
+            return currentMatches.isEmpty ? "No company uses @\(domain) yet." : nil
         }
     }
 
@@ -333,11 +333,6 @@ struct CompanyPickerView: View {
 }
 
 /// The shared contact form fields, reused by add and edit.
-///
-/// Read-only mode isn't just "the same fields, disabled". A disabled `TextField`
-/// renders its value with no label at all, so a filled-in detail screen became a
-/// stack of anonymous strings — you could read "HARMESH ROHIT" but nothing said
-/// which field it was. `LabeledContent` names each value instead.
 struct ContactFields: View {
     @Binding var email: String
     @Binding var name: String
@@ -346,8 +341,6 @@ struct ContactFields: View {
     @Binding var greetingName: String
     @Binding var linkedIn: String
     @Binding var location: String
-    var isEditing = true
-    var header = "Contact"
     /// The `From:` of their reply, if they've replied: the greeting can come
     /// from the name they signed it with, so the preview has to see it too.
     var replyFrom: String? = nil
@@ -371,19 +364,6 @@ struct ContactFields: View {
         return text.isEmpty ? nil : text
     }
 
-    /// The profile link as typed, opened in the browser from the card.
-    private var linkedInURL: URL? { Contact(linkedIn: linkedIn).linkedInURL }
-
-    /// A profile address the way it reads: no scheme, no "www.", no trailing slash.
-    private var linkedInLabel: String {
-        var text = linkedIn.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["https://", "http://", "www."] where text.lowercased().hasPrefix(prefix) {
-            text.removeFirst(prefix.count)
-        }
-        while text.hasSuffix("/") { text.removeLast() }
-        return text
-    }
-
     /// What a mail to this contact would open with, as edited right now — the
     /// override if one is typed, otherwise what gets derived from the name and
     /// address. Shown under the fields so the effect of filling in "Greeting
@@ -394,102 +374,62 @@ struct ContactFields: View {
 
     var body: some View {
         Section {
-            if isEditing {
-                // Return moves down the form, the way Contacts' does.
-                TextField("Email", text: $email)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.emailAddress)
-                    .textContentType(.emailAddress)
-                    .focused($focus, equals: .email)
-                    .submitLabel(.next)
-                    .onSubmit { focus = .name }
-                    // On the field, not the Section: a modifier on a Section
-                    // stops the Form treating it as one, and its header and
-                    // footer fall inside the card.
-                    .task {
-                        guard focusesFirstField, focus == nil else { return }
-                        // Once the sheet has finished rising, as Contacts does.
-                        try? await Task.sleep(for: .milliseconds(400))
-                        focus = .email
-                    }
-                    .onChange(of: email) { _, value in
-                        if value != value.lowercased() { email = value.lowercased() }
-                    }
-                TextField("Name", text: $name)
-                    .textContentType(.name)
-                    .textInputAutocapitalization(.words)
-                    .focused($focus, equals: .name)
-                    .submitLabel(.next)
-                    .onSubmit { focus = .greeting }
-                TextField("Greeting Name (optional)", text: $greetingName)
-                    .textInputAutocapitalization(.words)
-                    .focused($focus, equals: .greeting)
-                    .submitLabel(.next)
-                    .onSubmit { focus = .position }
-                TextField("Position (optional)", text: $position)
-                    .textContentType(.jobTitle)
-                    .textInputAutocapitalization(.words)
-                    .focused($focus, equals: .position)
-                    .submitLabel(.next)
-                    .onSubmit { focus = .phone }
-                TextField("Phone Number (optional)", text: $phone)
-                    .keyboardType(.phonePad)
-                    .textContentType(.telephoneNumber)
-                    .focused($focus, equals: .phone)
-                TextField("LinkedIn (optional)", text: $linkedIn)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .textContentType(.URL)
-                    .focused($focus, equals: .linkedIn)
-                    .submitLabel(.next)
-                    .onSubmit { focus = .location }
-                TextField("Location (optional)", text: $location)
-                    .textContentType(.addressCityAndState)
-                    .textInputAutocapitalization(.words)
-                    .focused($focus, equals: .location)
-            } else {
-                // Selectable, so a hold copies the address the way it does in
-                // Contacts — this screen is often where it's looked up.
-                if !name.isEmpty { LabeledContent("Name", value: name) }
-                if email.isEmpty {
-                    LabeledContent("Email") {
-                        Text("None yet").foregroundStyle(Color.inkFaint)
-                    }
-                } else {
-                    LabeledContent("Email", value: email)
-                        .textSelection(.enabled)
+            // Return moves down the form, the way Contacts' does.
+            TextField("Email", text: $email)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.emailAddress)
+                .textContentType(.emailAddress)
+                .focused($focus, equals: .email)
+                .submitLabel(.next)
+                .onSubmit { focus = .name }
+                // On the field, not the Section: a modifier on a Section
+                // stops the Form treating it as one, and its header and
+                // footer fall inside the card.
+                .task {
+                    guard focusesFirstField, focus == nil else { return }
+                    // Once the sheet has finished rising, as Contacts does.
+                    try? await Task.sleep(for: .milliseconds(400))
+                    focus = .email
                 }
-                if !position.isEmpty { LabeledContent("Position", value: position) }
-                if !phone.isEmpty {
-                    LabeledContent("Phone", value: phone)
-                        .textSelection(.enabled)
+                .onChange(of: email) { _, value in
+                    if value != value.lowercased() { email = value.lowercased() }
                 }
-                if let linkedInURL {
-                    LabeledContent("LinkedIn") {
-                        Link(destination: linkedInURL) {
-                            Text(linkedInLabel)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    }
-                } else if !linkedIn.isEmpty {
-                    LabeledContent("LinkedIn", value: linkedIn)
-                        .textSelection(.enabled)
-                }
-                if !location.isEmpty { LabeledContent("Location", value: location) }
-            }
-        } header: {
-            Text(header)
+            TextField("Name", text: $name)
+                .textContentType(.name)
+                .textInputAutocapitalization(.words)
+                .focused($focus, equals: .name)
+                .submitLabel(.next)
+                .onSubmit { focus = .greeting }
+            TextField("Greeting Name", text: $greetingName)
+                .textInputAutocapitalization(.words)
+                .focused($focus, equals: .greeting)
+                .submitLabel(.next)
+                .onSubmit { focus = .position }
+            TextField("Position", text: $position)
+                .textContentType(.jobTitle)
+                .textInputAutocapitalization(.words)
+                .focused($focus, equals: .position)
+                .submitLabel(.next)
+                .onSubmit { focus = .phone }
+            TextField("Phone Number", text: $phone)
+                .keyboardType(.phonePad)
+                .textContentType(.telephoneNumber)
+                .focused($focus, equals: .phone)
+            TextField("LinkedIn", text: $linkedIn)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .textContentType(.URL)
+                .focused($focus, equals: .linkedIn)
+                .submitLabel(.next)
+                .onSubmit { focus = .location }
+            TextField("Location", text: $location)
+                .textContentType(.addressCityAndState)
+                .textInputAutocapitalization(.words)
+                .focused($focus, equals: .location)
         } footer: {
-            if !isEditing && email.isEmpty {
-                Text("No address on file, so they can't be mailed yet. Add one with Edit.")
-            } else {
-                Text(greetingPreview.isEmpty
-                     ? "Name not detected, so mail opens “Hi,”. Type a Greeting Name to greet them by name, or leave it empty."
-                     : "Mail opens “Hi \(greetingPreview),”")
-            }
+            Text(greetingPreview.isEmpty ? "Mail opens “Hi,”" : "Mail opens “Hi \(greetingPreview),”")
         }
     }
 }

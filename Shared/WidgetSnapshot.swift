@@ -29,7 +29,7 @@ nonisolated struct WidgetSnapshot: Codable, Equatable, Sendable {
     var waiting: Int
     /// Addresses that bounced and haven't been dealt with.
     var bounced: Int
-    /// Companies tracked on Home.
+    /// Companies favourited.
     var tracked: Int
 
     /// How many days of counts are kept.

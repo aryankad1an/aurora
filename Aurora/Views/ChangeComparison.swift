@@ -12,32 +12,23 @@ struct ChangeComparison: View {
     let before: String
     let after: String
     @Binding var tab: Tab
-    /// Whether the glow around the text keeps turning, while it's still in play.
-    var isTurning = false
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealed = false
 
     var body: some View {
         let diff = TextDiff(from: before, to: after)
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 18) {
             SegmentedSelector(segments: [(Tab.changes, "Changes"), (Tab.result, "Result")], selection: $tab)
 
-            Text(tab == .changes && revealed ? diff.attributed : AttributedString(after))
-                .font(.callout)
+            ChipText(tab == .changes && revealed ? diff.attributed : AttributedString(after), style: .body)
+                .lineSpacing(4)
                 .foregroundStyle(Color.ink)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .panel()
-                .overlay { AIGlowBorder(isTurning: isTurning, halo: 0.10).opacity(0.75) }
                 .contentTransition(.opacity)
-                .animation(.easeInOut(duration: 0.3), value: tab)
+                .animation(.easeInOut(duration: 0.3).paced, value: tab)
 
-            if tab == .changes, revealed, diff.hasChanges {
-                legend(diff)
-                    .transition(.opacity)
-            }
+            ChangeTally(diff: diff)
         }
         .task(id: after) {
             revealed = false
@@ -46,26 +37,10 @@ struct ChangeComparison: View {
         }
     }
 
-    private func legend(_ diff: TextDiff) -> some View {
-        HStack(spacing: 14) {
-            if diff.addedWords > 0 { key("Added", Color.olive) }
-            if diff.removedWords > 0 { key("Removed", Color.danger) }
-            Spacer(minLength: 0)
-        }
-        .font(.caption)
-        .foregroundStyle(Color.inkMuted)
-    }
-
-    private func key(_ title: String, _ color: Color) -> some View {
-        HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 3).fill(color.opacity(0.35)).frame(width: 12, height: 12)
-            Text(title)
-        }
-    }
 }
 
 /// "+12 −4" (a side left out when it's nothing), "Spacing only" or "No
-/// changes", beside a change under review.
+/// changes", under a change under review.
 struct ChangeTally: View {
     let diff: TextDiff
 

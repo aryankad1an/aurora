@@ -2,32 +2,33 @@ import CryptoKit
 import SwiftUI
 import UIKit
 
-/// A company's own logo, where it has one on file, on the same rounded square a
-/// company's monogram uses — so a list of companies, some with logos and some
-/// without, keeps one silhouette. Until the logo has loaded, or when there's
-/// none, or it can't be fetched, the monogram stands in.
+/// A company's own logo, where it has one on file, on the same rounded square
+/// as its `HaloMark`. Until the logo has loaded, or when there's none, or it
+/// can't be fetched, the mark stands in.
 struct CompanyLogo: View {
     let name: String
     let url: URL?
+    var sector: String?
     var size: CGFloat = Theme.Avatar.medium
 
     @State private var logo: LogoImage?
 
-    init(name: String, url: URL?, size: CGFloat = Theme.Avatar.medium) {
+    init(name: String, url: URL?, sector: String? = nil, size: CGFloat = Theme.Avatar.medium) {
         self.name = name
         self.url = url
+        self.sector = sector
         self.size = size
         // A logo already in memory shows on the first frame: a list scrolled
-        // back up shouldn't flash monograms before its logos return.
+        // back up shouldn't flash marks before its logos return.
         _logo = State(initialValue: url.flatMap(LogoCache.shared.cached))
     }
 
     init(job: Job, size: CGFloat = Theme.Avatar.medium) {
-        self.init(name: job.company, url: job.logoLink, size: size)
+        self.init(name: job.company, url: job.logoLink, sector: job.sector, size: size)
     }
 
     private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
     }
 
     var body: some View {
@@ -44,10 +45,10 @@ struct CompanyLogo: View {
                     .frame(width: size, height: size)
                     .background(logo.prefersDarkTile ? Color(white: 0.12) : Color.white)
                     .clipShape(shape)
-                    .overlay(shape.strokeBorder(Color.hairline, lineWidth: 1))
+                    .overlay { GlassRim(shape: shape) }
                     .transition(.opacity)
             } else {
-                MonogramAvatar(company: name, size: size)
+                HaloMark(company: name, sector: sector, size: size)
                     .transition(.opacity)
             }
         }

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The app's root: a bottom tab bar (Home, Companies, Activity, Templates,
-/// Settings). Owns the shared stores and injects them into the environment.
+/// The app's root: signing in, unlocking, then the app itself (`AppTabs`).
+/// Owns the shared stores and injects them into the environment.
 struct RootView: View {
     /// Applied once, before the first bar is drawn. The Taptic Engine is primed
     /// at the same time so the first knock of a session isn't the late one.
@@ -20,37 +20,27 @@ struct RootView: View {
     @State private var replySync = AppServices.replySync
     @State private var selectionChrome = SelectionChrome()
     @State private var vaultStore = VaultStore()
-    @State private var selectedTab: Tab = .home
+    @State private var router = AppRouter()
     /// Taps on scheduled-mail notifications, which can arrive before the app
     /// has finished opening.
     private let notifications = NotificationRouter.shared
     @Environment(\.scenePhase) private var scenePhase
 
-    /// How many of the launch loads have finished, out of `bootUnits`. Drives the
-    /// splash's rule and the rising ticks that go with it.
-    @State private var bootDone = 0
-    /// False until every store this app opens with has answered. One flag for all
-    /// of them, because the alternative is what this replaced: the profile gating
-    /// a splash, then each tab arriving on screen empty and filling itself in.
+    /// False until every store this app opens with has answered. Until then the
+    /// list shows only its title, centred: the launch screen.
     @State private var isBooted = false
 
-    /// Profile, templates, companies. Named as a constant because the splash's
-    /// progress is a real fraction of these, not a timer dressed up as one.
-    private static let bootUnits = 3
-
-    /// The floor on how long the splash stays up. A warm launch can finish all
-    /// three loads in a couple of hundred milliseconds, and a launch screen that
-    /// appears and vanishes inside one is a flicker, not a screen.
-    private static let minimumSplash: Duration = .milliseconds(1_150)
-    /// A beat after the last load, for the splash's stripes to reach the edge.
-    private static let settleBeat: Duration = .milliseconds(380)
+    /// The floor on how long the word stays alone on screen. A warm launch can
+    /// finish its loads in a couple of hundred milliseconds, and a launch screen
+    /// that appears and vanishes inside one is a flicker, not a screen.
+    private static let minimumLaunch: Duration = .milliseconds(900)
+    /// And on a launch, long enough for the word to finish arriving.
+    private static let arrival: TimeInterval = 1.8
 
     /// How stale a check has to be before returning to the app runs another.
     /// Without a floor, every glance at the home screen and back would spend a
     /// request per outstanding thread.
     private static let resyncAfter: TimeInterval = 15 * 60
-
-    private enum Tab: Hashable { case home, companies, activity, templates, settings }
 
     var body: some View {
         Group {
@@ -90,6 +80,7 @@ struct RootView: View {
         .environment(replySync)
         .environment(selectionChrome)
         .environment(vaultStore)
+        .environment(router)
         // Signed out: the keys leave memory with the account, and the widgets
         // forget it.
         .onChange(of: gmailAuth.connectedEmail) { _, email in
@@ -107,20 +98,10 @@ struct RootView: View {
         .sensoryFeedback(trigger: activeError != nil) { _, hasError in
             hasError ? .error : nil
         }
-        // Surface any write/load failure from any tab. All three stores report
-        // here: template and profile failures used to set an `errorMessage` that
-        // no view was bound to, so a save that never reached the database looked
-        // exactly like one that did.
-        //
-        // A dropped connection at launch used to leave an OK-only alert and an
-        // empty app; Try Again reloads everything the launch loads.
-        .alert("Something went wrong",
-               isPresented: Binding(get: { activeError != nil }, set: { if !$0 { clearErrors() } })) {
-            Button("Try Again") { retryLoads() }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(activeError ?? "")
-        }
+        // Any write or load that failed, from any screen: all three stores
+        // report here. Try Again reloads everything the launch loads.
+        .messageAlert("Something went wrong", message: activeError,
+                      action: ("Try Again", { retryLoads() }), onDismiss: clearErrors)
     }
 
     /// Fetch again what the launch fetches, after a failure.
@@ -144,43 +125,21 @@ struct RootView: View {
         profileStore.clearError()
     }
 
-    /// Signed-in flow: hold the splash until everything has loaded, onboard
-    /// first-time users, then show the tabs — already populated.
+    /// Signed-in flow: the word "Aurora" while everything loads, which then
+    /// becomes the list's title; first-time users are onboarded instead.
     @ViewBuilder
     private var signedInContent: some View {
-        // The splash sits *over* the app rather than swapping with it. Swapping
-        // meant the arriving screen was scaled and blurred on its own, which
-        // pulled its edges in and showed the black window behind them as bars
-        // above and below. Layered, the app is already full-size underneath and
-        // the splash dissolves off the top of it.
-        ZStack {
-            if isBooted {
-                signedInApp
-                    .transition(.opacity)
-            }
-            if !isBooted {
-                SplashView(progress: Double(bootDone) / Double(Self.bootUnits))
-                    // Lifts off the top, like the app's curtains.
-                    .transition(.asymmetric(insertion: .identity, removal: .move(edge: .top)))
-                    .zIndex(1)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var signedInApp: some View {
-        if !profileStore.hasProfile {
+        if isBooted && !profileStore.hasProfile {
             OnboardingView()
-                .transition(LiquidMaterialize(scale: 1))
-        } else {
-            tabs
                 .transition(.opacity)
+        } else {
+            main
                 // The home-screen and Lock Screen widgets' copy of the account.
                 .background { WidgetPublisher() }
                 // Replies arrive while the app is closed, so coming back is
                 // exactly when the answer on screen is most likely to be stale.
                 .onChange(of: scenePhase) { _, phase in
-                    guard phase == .active else { return }
+                    guard isBooted, phase == .active else { return }
                     // Back in the app: a scheduled batch may have come due.
                     mailQueue.tick()
                     // A check run while the app was closed recorded replies.
@@ -198,12 +157,12 @@ struct RootView: View {
 
     // MARK: - Launch
 
-    /// Load everything this account opens with, at once, behind the splash.
+    /// Load everything this account opens with, at once, behind the launch title.
     ///
     /// The three loads are independent requests to two different services, so
     /// they run concurrently: launch costs the slowest of them rather than their
     /// sum. They used to run one after another *and* in two places — profile and
-    /// templates here, companies in the tabs' own task — which is why the app used
+    /// templates here, companies in the screens' own tasks — which is why the app used
     /// to appear before it had anything to show.
     ///
     /// Reply syncing is deliberately left out. It is a Gmail request per
@@ -211,7 +170,6 @@ struct RootView: View {
     /// once the app is on screen and reports itself on Activity.
     private func boot(email: String) async {
         isBooted = false
-        bootDone = 0
         jobStore.userEmail = email
         // An import added or removed, or a key changed: the lists are fetched
         // again through the vaults this account now reads.
@@ -225,23 +183,22 @@ struct RootView: View {
         MailboxNames.shared.load(account: email)
 
         let started = ContinuousClock.now
-        async let profile: Void = load { await profileStore.load(email: email) }
-        async let templates: Void = load { await templateStore.load(email: email) }
-        async let companies: Void = load { await jobStore.load() }
+        async let profile: Void = profileStore.load(email: email)
+        async let templates: Void = templateStore.load(email: email)
+        async let companies: Void = jobStore.load()
         _ = await (profile, templates, companies)
 
         // Hold the floor from the moment the launch began, so a slow load spends
         // none of it and a fast one still gets a whole screen rather than a blink.
         let elapsed = ContinuousClock.now - started
-        if elapsed < Self.minimumSplash {
-            try? await Task.sleep(for: Self.minimumSplash - elapsed)
+        if elapsed < Self.minimumLaunch {
+            try? await Task.sleep(for: Self.minimumLaunch - elapsed)
         }
-        // Let the last droplet finish fusing before the splash dissolves; cutting
-        // it off mid-glide is the one jolt left in an otherwise continuous launch.
-        try? await Task.sleep(for: Self.settleBeat)
-
-        Haptics.success()
-        withAnimation(.timingCurve(0.7, 0, 0.3, 1, duration: 0.7)) { isBooted = true }
+        if !UIAccessibility.isReduceMotionEnabled, LaunchClock.time < Self.arrival {
+            try? await Task.sleep(for: .seconds(Self.arrival - LaunchClock.time))
+        }
+        // The word rises to the title's place and the list comes in under it.
+        withAnimation(.spring(duration: 0.6, bounce: 0.1)) { isBooted = true }
 
         // The alternate icons went with the themes: anyone still on one goes
         // back to the app's own.
@@ -252,7 +209,6 @@ struct RootView: View {
         // A notification tapped to open the app: its batch is asked about now,
         // or the lane its check's news is in opened.
         openTappedBatch()
-        if notifications.openedLane != nil { selectedTab = .activity }
         // Replies and bounces found while the app is closed are told in
         // notifications; asked once.
         Task { await ScheduledMailNotifier.requestPermission() }
@@ -271,17 +227,6 @@ struct RootView: View {
         // per account, so another account's can't stand in for it); an
         // account's first check reads it all.
         await jobStore.syncReplies(using: replySync)
-    }
-
-    /// Run one launch load and mark it done: the rule advances a third, and the
-    /// phone ticks a little harder than it did for the one before. Three rising
-    /// taps and the success note at the end — the same shape as `Haptics.cascade`,
-    /// paced by the network instead of by a timer, so the launch is something you
-    /// can feel finishing without looking.
-    private func load(_ work: () async -> Void) async {
-        await work()
-        bootDone += 1
-        Haptics.tap(0.45 + 0.15 * CGFloat(bootDone))
     }
 
     /// Hand the queue the two things it deliberately doesn't own: how to deliver a
@@ -327,26 +272,11 @@ struct RootView: View {
         mailQueue.unsnooze(id)
     }
 
-    /// The send queue's shelf above the tab bar, shown only while the queue has
-    /// something to say. It steps aside while a list is selecting: the tab bar
-    /// leaves then, and the shelf would drop into its place on top of the
-    /// selection toolbar's Send and Delete.
-    private var tabs: some View {
-        tabStack
-            .tabViewBottomAccessory(isEnabled: mailQueue.isActive && !selectionChrome.isSelecting) {
-                // The shelf only ever opens the queue; a result it was showing
-                // has been seen once the queue is open.
-                SendQueueBar {
-                    mailQueue.acknowledge()
-                    mailQueue.isOpenRequested = true
-                }
-            }
-            .dueBatchSummary()
-            // The queue lives in Activity: the shelf, the Live Activity and a
-            // notification all open it there.
-            .onChange(of: mailQueue.isOpenRequested) { _, requested in
-                if requested { selectedTab = .activity }
-            }
+    /// The app, and what reaches it from outside: links, notifications and
+    /// a scheduled batch coming due.
+    private var main: some View {
+        AppTabs(isRevealed: isBooted)
+            .dueBatchSummary(isEnabled: isBooted)
             .onOpenURL { url in
                 guard url.scheme == "aurora" else { return }
                 // The Live Activity's Send Now on a scheduled batch whose time
@@ -365,50 +295,17 @@ struct RootView: View {
                     notifications.openedLane = lane
                 } else if url.host() == "activity" {
                     mailQueue.isOpenRequested = true
-                } else if url.host() == "home" {
-                    // The Aurora widget.
-                    selectedTab = .home
                 } else if url.host() == "writing" {
                     // The Aurora Writer shortcut's answer: aurora://writing/<request id>/done?result=…
                     ShortcutsWriter.shared.receive(url)
                 }
             }
             .onChange(of: notifications.openedBatchID) { openTappedBatch() }
-            .onChange(of: notifications.openedLane) { _, lane in
-                if lane != nil { selectedTab = .activity }
-            }
-            // The shelf appearing pushes the tab bar up — a real object arriving on
-            // screen, and the one event here the user didn't just tap for.
+            // The queue's shelf arriving: a real object coming on screen, and
+            // the one event here the user didn't just tap for.
             .sensoryFeedback(trigger: mailQueue.isActive) { _, active in
                 active ? .impact(weight: .medium, intensity: 0.6) : nil
             }
-    }
-
-    private var tabStack: some View {
-        TabView(selection: $selectedTab) {
-            HomeView()
-                .tabItem { Label("Home", systemImage: "house") }
-                .tag(Tab.home)
-
-            CompaniesView()
-                .tabItem { Label("Companies", systemImage: "building.2") }
-                .tag(Tab.companies)
-
-            ActivityView()
-                .tabItem { Label("Activity", systemImage: "tray.full") }
-                // Bounces are the one thing in Activity waiting on the user.
-                .badge(jobStore.bouncedContacts(from: replySync).count)
-                .tag(Tab.activity)
-
-            TemplatesView()
-                .tabItem { Label("Templates", systemImage: "doc.plaintext") }
-                .tag(Tab.templates)
-
-            SettingsView()
-                .tabItem { Label("Settings", systemImage: "gearshape") }
-                .tag(Tab.settings)
-        }
-        .sensoryFeedback(.selection, trigger: selectedTab)
     }
 }
 

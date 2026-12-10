@@ -146,7 +146,7 @@ private struct PulseSummary: View {
                 Spacer(minLength: 6)
                 Stat(value: "\(s.currentStreak(on: date))", label: "day streak", tint: .kraft)
                 Spacer(minLength: 6)
-                Stat(value: "\(s.tracked)", label: "tracked")
+                Stat(value: "\(s.tracked)", label: "favourites")
             }
             VStack(spacing: 3) {
                 DayBars(sent: s.sent, replies: s.replies)
@@ -433,7 +433,7 @@ struct WidgetGround: View {
 private struct WidgetHeader: View {
     var body: some View {
         HStack(spacing: 4) {
-            AuroraMark(accent: .clay, bead: .ink, line: .inkFaint)
+            AuroraMark(ink: .ink, lights: AuroraMark.aurora)
                 .frame(width: 18, height: 18)
             Text("AURORA")
                 .font(.caption2.weight(.bold))
@@ -490,7 +490,7 @@ struct WeekSun: View {
     }
 }
 
-/// Two weeks of sends as bars in the ident's stripes, with a bead over each
+/// Two weeks of sends as bars, with a bead over each
 /// day for every reply that came in on it.
 private struct DayBars: View {
     let sent: [Int]
@@ -505,9 +505,7 @@ private struct DayBars: View {
             let width = (size.width - gap * CGFloat(count - 1)) / CGFloat(count)
             let peak = CGFloat(max(sent.max() ?? 0, 1))
             let barRoom = size.height - beadRoom
-            let fill = GraphicsContext.Shading.linearGradient(
-                Gradient(colors: Palette.stripes),
-                startPoint: CGPoint(x: 0, y: beadRoom), endPoint: CGPoint(x: 0, y: size.height))
+            let fill = GraphicsContext.Shading.color(Palette.clay)
             for i in 0..<count {
                 let x = CGFloat(i) * (width + gap)
                 let height = sent[i] == 0 ? 2 : max(4, barRoom * CGFloat(sent[i]) / peak)
@@ -631,26 +629,21 @@ private struct ReplyRow: View {
     }
 }
 
-/// Initials in an olive ring, for a person who replied.
+/// A person who replied, as the app marks people: their letter on a circle that
+/// glows its colour onto the black.
 private struct Monogram: View {
     let name: String
     let size: CGFloat
 
     var body: some View {
-        Text(initials)
-            .font(.system(size: size * 0.4, weight: .semibold, design: .serif))
-            .foregroundStyle(.olive)
+        Text(String(name.first ?? "?").uppercased())
+            .font(.display(size * 0.42))
+            .foregroundStyle(.ink)
             .frame(width: size, height: size)
-            .background(Circle().fill(Color.olive.opacity(0.16)))
-            .overlay(Circle().strokeBorder(Color.olive.opacity(0.45), lineWidth: 1))
+            .background { Circle().fill(Color.olive.opacity(0.4)) }
+            .background { Circle().fill(Color.olive).blur(radius: size * 0.24).opacity(0.45) }
             .privacySensitive()
             .accessibilityHidden(true)
-    }
-
-    private var initials: String {
-        let words = name.split(separator: " ").prefix(2)
-        let letters = words.compactMap(\.first).map(String.init).joined()
-        return letters.isEmpty ? "?" : letters.uppercased()
     }
 }
 
@@ -735,7 +728,7 @@ private struct SignedOutView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         default:
             VStack(alignment: .leading, spacing: 8) {
-                AuroraMark(accent: .clay, bead: .ink, line: .inkFaint)
+                AuroraMark(ink: .ink, lights: AuroraMark.aurora)
                     .frame(width: 44, height: 44)
                 Spacer(minLength: 0)
                 Text("Open Aurora to see your week here.")

@@ -38,7 +38,7 @@ final class ShortcutTest {
 }
 
 /// Connecting the Aurora Writer shortcut (see `ShortcutsWriter`), which all
-/// writing help goes through: what it does, how to make it, a test that runs it
+/// writing help goes through: how to make it, a test that runs it
 /// once, and the switch that connects it.
 struct ShortcutSetupView: View {
     let test: ShortcutTest
@@ -48,113 +48,86 @@ struct ShortcutSetupView: View {
     @AppStorage(ShortcutsWriter.enabledKey) private var isEnabled = false
 
     private static let steps: [String] = [
-        "In Shortcuts, tap + to start a new shortcut. Name it exactly \(ShortcutsWriter.shortcutName).",
-        "Add the Use Model action (search for “Use Model”, under Apple Intelligence).",
-        "Tap the model in it and choose Cloud — or Private Cloud Compute, as older versions call it. Cloud Pro also works.",
-        "Tap the request in it and choose Shortcut Input. Leave Follow Up off.",
-        "If a “Receive … input” line appears at the top, tap it and allow Text only. If it offers a choice for when there's no input, pick Stop and Respond.",
-        "Add Stop and Output, and set it to the Use Model action's Response. If it asks where to output when there's nowhere to, choose Do Nothing.",
-        "Come back here and tap Test the Shortcut.",
+        "In Shortcuts, make a shortcut named \(ShortcutsWriter.shortcutName).",
+        "Add **Use Model** and set its model to **Cloud**.",
+        "Set its request to **Shortcut Input**.",
+        "If “Receive input” appears, allow **Text** only, and **Stop and Respond** when there's none.",
+        "Add **Stop and Output** with the model's **Response**.",
     ]
 
     /// What each thing that goes wrong means, and what fixes it.
     private static let fixes: [(problem: String, fix: String)] = [
-        ("“Could not find the shortcut”",
-         "The name has to be exactly \(ShortcutsWriter.shortcutName), with the same capitals and one space."),
-        ("“Didn't send an answer back”",
-         "The shortcut has to end with Stop and Output set to the Use Model action's Response."),
-        ("Shortcuts asks whether it can open Aurora",
-         "Tap Allow. Without it the answer can't come back."),
-        ("Use Model isn't there, or it can't reach Cloud",
-         "Turn on Apple Intelligence in the Settings app, and stay online while it writes."),
+        ("Could not find the shortcut", "Check its name: \(ShortcutsWriter.shortcutName), capitals and all."),
+        ("Didn't send an answer back", "It has to end with Stop and Output."),
+        ("Asks to open Aurora", "Tap Allow."),
+        ("No Use Model, or no Cloud", "Turn on Apple Intelligence in Settings."),
     ]
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text("Writing help works through a shortcut of yours. Aurora opens Shortcuts to run it, the Dynamic Island shows it writing, and the answer comes back here for you to review.")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.inkMuted)
-
-                    VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 18) {
                         ForEach(Array(Self.steps.enumerated()), id: \.offset) { index, step in
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            HStack(alignment: .firstTextBaseline, spacing: 14) {
                                 Text("\(index + 1)")
-                                    .font(.footnote.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(Color.clay)
-                                    .frame(minWidth: 24, minHeight: 24)
-                                    .background(Color.clay.opacity(0.14), in: Circle())
-                                Text(step)
-                                    .font(.subheadline)
-                                    .foregroundStyle(Color.ink)
+                                    .displayFont(20)
+                                    .foregroundStyle(.clay)
+                                    .frame(minWidth: 18)
+                                Text(LocalizedStringKey(step))
+                                    .foregroundStyle(.ink)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                     }
-                    .padding(16)
-                    .panel()
 
-                    Button {
-                        Haptics.tap()
-                        openURL(ShortcutsWriter.newShortcutURL)
-                    } label: {
-                        Label("Open Shortcuts", systemImage: "square.2.layers.3d")
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                    }
-                    .primaryButton()
+                    VStack(spacing: 10) {
+                        Button {
+                            Haptics.tap()
+                            openURL(ShortcutsWriter.newShortcutURL)
+                        } label: {
+                            Text("Open Shortcuts").frame(maxWidth: .infinity, minHeight: 32)
+                        }
+                        .primaryButton()
 
-                    Button {
-                        Haptics.tap()
-                        test.run()
-                    } label: {
-                        Label(test.state == .running ? "Waiting for the shortcut…" : "Test the Shortcut",
-                              systemImage: "checkmark.seal")
-                            .frame(maxWidth: .infinity, minHeight: 28)
+                        Button {
+                            Haptics.tap()
+                            test.run()
+                        } label: {
+                            Text(test.state == .running ? "Waiting…" : "Test").frame(maxWidth: .infinity, minHeight: 32)
+                        }
+                        .secondaryButton()
+                        .disabled(test.state == .running)
                     }
-                    .secondaryButton()
-                    .disabled(test.state == .running)
 
                     testResult
 
-                    Toggle(isOn: $isEnabled.animation(Theme.Motion.snappy)) {
-                        Label("Connected", systemImage: "sparkles")
-                            .foregroundStyle(Color.ink)
-                    }
-                    .tint(Color.clay)
-                    .padding(16)
-                    .panel()
+                    Toggle("Connected", isOn: $isEnabled.animation(Theme.Motion.snappy))
+                        .tint(Color.clay)
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("If It Doesn't Work")
-                            .font(.headline)
-                            .foregroundStyle(Color.ink)
+                    VStack(alignment: .leading, spacing: 14) {
+                        SectionLabel(title: "Not working?")
                         ForEach(Self.fixes, id: \.problem) { item in
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(item.problem)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.ink)
+                                Text(item.problem).foregroundStyle(.ink)
                                 Text(item.fix)
                                     .font(.subheadline)
-                                    .foregroundStyle(Color.inkMuted)
+                                    .foregroundStyle(.inkMuted)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .padding(16)
-                    .panel()
                 }
                 .padding(.horizontal, Theme.Space.gutter)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
             .paperScreen()
-            .navigationTitle("Aurora Writer Shortcut")
+            .navigationTitle("Writing Shortcut")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button { close() } label: { Image(systemName: "checkmark") }
-                        .accessibilityLabel("Done")
+                    Button("Done") { close() }
                 }
             }
         }
@@ -166,7 +139,7 @@ struct ShortcutSetupView: View {
         case .idle, .running:
             EmptyView()
         case .passed(let answer):
-            Label("It works. The shortcut answered “\(answer)”, and writing help now uses it.",
+            Label("It works. It answered “\(answer)”.",
                   systemImage: "checkmark.circle.fill")
                 .font(.footnote)
                 .foregroundStyle(Color.olive)

@@ -1,27 +1,28 @@
 import SwiftUI
 
 /// The app's visual vocabulary: surfaces, numbers, headers, chips and the motion
-/// that ties them together. Colours and type live in `Palette.swift`.
+/// that ties them together. Colours and type live in `Palette.swift`, the mark
+/// every company, person and state wears in `HaloMark.swift`, and the list of
+/// companies and people in `PlainList.swift`.
 ///
 /// The rules these pieces encode:
 ///
-/// - **One surface.** Everything raised is the same paper at the same radius with
-///   the same hairline. Depth comes from the rule, not from a shadow or a wash.
-/// - **Colour is information.** A card is only coloured when its colour means
-///   something — a reply, a warning, how long a silence has run — and then only
-///   as a rule down its leading edge. Decorative tint was removed: when every
-///   card was tinted, the tint that mattered was invisible.
+/// - **Black, and glass on it.** Everything raised is one dark pane with light
+///   along its upper rim. Buttons and marks are real Liquid Glass; panes are
+///   drawn to match it, because a long list of live ones would cost the scroll.
+/// - **Colour is light.** A mark glows its colour onto the black. A pane glows
+///   only when its colour means something (a reply, a warning), from the edge
+///   the eye enters by.
 /// - **Serif for figures and titles.** A serif numeral among sans labels reads as
 ///   a headline without having to be large.
+/// - **Few words.** A screen says what's on it, not how to use it.
 
 extension Theme {
-    /// Corner radii, largest to smallest. Deliberately shallow — a nearly-square
-    /// corner reads as a document, a pill reads as a control.
+    /// Corner radii, largest to smallest: generous, as glass is.
     enum Radius {
-        static let hero: CGFloat = 18
-        static let card: CGFloat = 14
-        static let inner: CGFloat = 10
-        static let chip: CGFloat = 6
+        static let hero: CGFloat = 26
+        static let card: CGFloat = 22
+        static let inner: CGFloat = 14
     }
 
     enum Space {
@@ -39,29 +40,33 @@ extension Theme {
     /// count that settles past its target and returns is a count that *changed*
     /// rather than one that was always that number.
     ///
+    /// All at the speed set in Settings → Animation.
+    ///
     /// Nothing here bounces for longer than it takes to read the thing that
     /// bounced. `extraBounce` above ~0.3 starts to read as a wobble the user has
     /// to wait out, which is the difference between lively and slow.
     enum Motion {
-        static let snappy = Animation.snappy(duration: 0.26, extraBounce: 0.01)
-        static let quick = Animation.snappy(duration: 0.16)
+        static var snappy: Animation { Animation.snappy(duration: 0.26, extraBounce: 0.01).paced }
+        /// One thing giving way to another in the same place.
+        static var fade: Animation { Animation.easeInOut(duration: 0.3).paced }
+        static var quick: Animation { Animation.snappy(duration: 0.16).paced }
 
         /// Things that arrive or leave: a bar sliding up, a card popping into a
         /// list, a lane swapping. Big enough travel to earn a real overshoot.
-        static let bouncy = Animation.snappy(duration: 0.4, extraBounce: 0.24)
+        static var bouncy: Animation { Animation.snappy(duration: 0.4, extraBounce: 0.24).paced }
 
         /// Small things that react: a chip, a badge, a checkmark, a pressed card.
         /// Fast, with the springiest return in the app — it's over before it can
         /// get in the way.
-        static let pop = Animation.spring(response: 0.3, dampingFraction: 0.56)
+        static var pop: Animation { Animation.spring(response: 0.3, dampingFraction: 0.56).paced }
 
         /// Figures and meters settling into place — a ring drawing itself, a
         /// number counting up. Slow enough to watch, and it lands twice.
-        static let settle = Animation.snappy(duration: 0.62, extraBounce: 0.3)
+        static var settle: Animation { Animation.snappy(duration: 0.62, extraBounce: 0.3).paced }
 
         /// Glass surfaces forming, morphing and dissolving. Longer and softer than
         /// `bouncy`, with just enough overshoot to read as surface tension.
-        static let liquid = Animation.spring(duration: 0.55, bounce: 0.2)
+        static var liquid: Animation { Animation.spring(duration: 0.55, bounce: 0.2).paced }
     }
 }
 
@@ -97,8 +102,8 @@ extension View {
 
 // MARK: - Surfaces
 
-/// A raised surface: paper, a hairline, and — when the card's state is worth
-/// saying in colour — a rule down its leading edge.
+/// A raised surface: a dark pane lit along its upper rim and, when the card's
+/// state is worth saying in colour, glowing it from the leading edge.
 struct Panel: ViewModifier {
     var accent: Color?
     var radius: CGFloat = Theme.Radius.card
@@ -110,21 +115,29 @@ struct Panel: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background {
-                shape.fill(Color.paperRaised)
-            }
-            .overlay(alignment: .leading) {
-                if let accent {
-                    Rectangle()
-                        .fill(accent)
-                        .frame(width: 3)
+                ZStack {
+                    shape.fill(Color.paperRaised)
+                    shape.fill(RadialGradient(colors: [(accent ?? .clear).opacity(0.26), .clear],
+                                              center: .leading, startRadius: 0, endRadius: 240))
                 }
             }
-            // Clipped before the border is drawn, so the rule is cut by the
-            // card's curve and the stroke stays a clean unbroken outline on top.
             .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(Color.hairline, lineWidth: 1)
-            }
+            .overlay { GlassRim(shape: shape, tint: accent) }
+    }
+}
+
+/// The light along a pane's edge: bright where it catches from above, nearly
+/// gone at the bottom.
+struct GlassRim<S: InsettableShape>: View {
+    let shape: S
+    var tint: Color?
+
+    var body: some View {
+        let light = tint?.mix(with: .white, by: 0.4) ?? .white
+        shape
+            .strokeBorder(LinearGradient(colors: [light.opacity(0.22), light.opacity(0.06)],
+                                         startPoint: .top, endPoint: .bottom), lineWidth: 1)
+            .allowsHitTesting(false)
     }
 }
 
@@ -140,22 +153,16 @@ extension View {
         background(Color.paperSunken, in: .rect(cornerRadius: Theme.Radius.inner, style: .continuous))
     }
 
-    /// A raised surface whose leading rule states the row's condition.
+    /// A raised surface whose glow states the row's condition.
     func panel(accent: Color, radius: CGFloat = Theme.Radius.card) -> some View {
         modifier(Panel(accent: accent, radius: radius))
     }
 
-    /// A surface whose rule is conditional — nil means an unmarked card. One
-    /// modifier either way, so a card gaining or losing its rule stays the same
-    /// view and the rule animates in, rather than the card being rebuilt.
+    /// A surface whose glow is conditional: nil means an unlit card. One
+    /// modifier either way, so a card gaining or losing its glow stays the same
+    /// view and the glow fades in, rather than the card being rebuilt.
     func panelAccented(_ accent: Color?, radius: CGFloat = Theme.Radius.card) -> some View {
         modifier(Panel(accent: accent, radius: radius))
-    }
-
-    /// Press feedback for anything card-shaped, applied through a button style so
-    /// the whole card dips as one object.
-    func cardButtonStyle() -> some View {
-        buttonStyle(CardPress())
     }
 
     /// The app's standard arrival: scale up from slightly small while fading in.
@@ -256,19 +263,19 @@ extension View {
 // MARK: - Screens and lists
 
 extension View {
-    /// The ground behind a whole screen, edge to edge: the paper under film
-    /// grain, with the striped sun drifting in its corner (``RetroGround``). Every state of a
-    /// screen sits on it — a spinner while searching, an empty state, a list —
-    /// so none of them can show the bare window instead.
+    /// The ground behind a whole screen, edge to edge: plain black, with nothing
+    /// drawn on it. Every state of a screen sits on it — a spinner, an empty
+    /// state, a list — so none of them can show the bare window instead.
     func paperScreen() -> some View {
         background {
-            RetroGround()
+            Color.paper
                 .ignoresSafeArea()
+                .accessibilityHidden(true)
         }
     }
 
     /// A `List` laid out as a column of cards. It paints no ground of its own, so
-    /// the screen's graph paper shows between the cards.
+    /// the screen's black shows between the cards.
     func cardList() -> some View {
         listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -295,15 +302,11 @@ extension View {
 
 /// How a `cardList` meets the bars floating over it.
 ///
-/// Cards scrolling under the tab bar, or under the search field while it's
-/// in use, stayed sharp and legible there — a company name printed across the
-/// search text. On this black ground the system's soft fade barely shows.
-///
-/// The hard edge fixed that, but it's a flat sheet: under the tab bar it was a
-/// band of plain black across the bottom of every screen, hiding the graph
-/// paper. So the bottom uses `PaperFloor` instead, a strip of the paper itself
-/// that cards dissolve into. The top keeps the system edge, going hard only
-/// while searching, when the field sits there with results running under it.
+/// Cards scrolling under the bottom bar, or under the search field while it's
+/// in use, stayed sharp and legible there: a company name printed across the
+/// search text. On this black ground the system's soft fade barely shows, so
+/// the bottom dissolves into `PaperFloor`, and the top goes hard only while
+/// searching, when the field sits there with results running under it.
 private struct CardListEdges: ViewModifier {
     @Environment(\.isSearching) private var isSearching
 
@@ -315,7 +318,7 @@ private struct CardListEdges: ViewModifier {
 }
 
 extension View {
-    /// Content scrolling under the tab bar dissolves into the paper,
+    /// Content scrolling under the bottom bar dissolves into black,
     /// in place of the system's scroll-edge backdrop, which on this ground
     /// is a plain dark band. Apply it to the scroll view; `cardList`,
     /// `PaperForm` and `PaperList` already have it.
@@ -325,8 +328,8 @@ extension View {
     }
 }
 
-/// The strip of paper under the tab bar: as tall as the bar's safe area,
-/// fading in over its top few points and opaque below, grained like the
+/// The strip of black under the bottom bar: as tall as the bar's safe area,
+/// fading in over its top few points and opaque below, like the
 /// ground it covers.
 private struct PaperFloor: View {
     private static let fade: CGFloat = 24
@@ -335,10 +338,8 @@ private struct PaperFloor: View {
         GeometryReader { proxy in
             let height = proxy.safeAreaInsets.bottom
             if height > Self.fade {
-                FilmGrain(boils: false)
-                    .opacity(0.5)
+                Color.paper
                     .frame(width: proxy.size.width, height: height)
-                    .background(Color.paper)
                     .mask {
                         LinearGradient(stops: [
                             .init(color: .clear, location: 0),
@@ -354,7 +355,7 @@ private struct PaperFloor: View {
     }
 }
 
-/// A whole screen that's still loading: a spinner, on paper.
+/// A whole screen that's still loading: a spinner, on black.
 struct LoadingState: View {
     var label: String?
 
@@ -464,30 +465,37 @@ extension View {
     }
 }
 
-/// A row's one action as a 36pt round icon — a contact's send, a company's
-/// track. Never a text capsule beside wrapping text: at large sizes the word
-/// took the room the row's own name needed. `isOn` fills it, for a toggle
-/// whose state the icon alone should show.
+/// A row's one action as a 36pt bead of glass: a contact's send, a bounce's
+/// Mark Invalid. Never a text capsule beside wrapping text: at large sizes the
+/// word took the room the row's own name needed.
 struct CircleIconButton: View {
     let systemImage: String
-    var isOn = false
+    var tint: Color = .ink
     let accessibilityLabel: String
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isOn ? AnyShapeStyle(Color.white) : AnyShapeStyle(.tint))
-                .frame(width: 36, height: 36)
-                .background {
-                    Circle().fill(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.tint.opacity(0.12)))
-                }
-                .contentTransition(.symbolEffect(.replace))
-        }
-        .buttonStyle(BouncyPress(scale: 0.82))
-        .animation(Theme.Motion.pop, value: isOn)
-        .accessibilityLabel(accessibilityLabel)
+        Button(action: action) { GlassBead(systemImage: systemImage, tint: tint) }
+            .buttonStyle(BouncyPress(scale: 0.82))
+            .accessibilityLabel(accessibilityLabel)
+    }
+}
+
+/// The face of a round glass button, for the ones that aren't a plain
+/// `Button`: a menu's label, a link.
+struct GlassBead: View {
+    let systemImage: String
+    var tint: Color = .ink
+    var size: CGFloat = 36
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: size * 0.38, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .contentShape(.circle)
+            .contentTransition(.symbolEffect(.replace))
     }
 }
 
@@ -598,24 +606,17 @@ struct MetricDivider: View {
 
 // MARK: - Headers
 
-/// A section header with an optional count. Uppercase and tracked, so it reads
-/// as a label rather than as content.
+/// A section header with an optional count, small and muted so it reads as a
+/// label rather than as content.
 struct SectionLabel: View {
     let title: String
-    var systemImage: String?
     var count: Int?
     var tint: Color = .inkMuted
 
     var body: some View {
         HStack(spacing: 6) {
-            if let systemImage {
-                Image(systemName: systemImage)
-                    .font(.caption2.weight(.semibold))
-            }
             Text(title)
-                .font(.caption.weight(.semibold))
-                .textCase(.uppercase)
-                .tracking(0.9)
+                .font(.subheadline.weight(.semibold))
             if let count {
                 Text("\(count)")
                     .font(.caption2.weight(.semibold))
@@ -628,35 +629,110 @@ struct SectionLabel: View {
     }
 }
 
-// MARK: - Selector
-
-/// The app's segmented control: the system's own.
-///
-/// It used to be hand-built — a glass capsule morphing between buttons inside a
-/// `GlassEffectContainer`, with a bouncing glyph per segment. It looked the part
-/// but re-rendered glass on every switch and never quite moved like the system
-/// control beside it in Settings or Mail. `Picker(.segmented)` is what the
-/// built-in apps use, and it brings the system's feel, VoiceOver behaviour and
-/// Dynamic Type for free. Titles only: the system control shows a title or a
-/// glyph per segment, and a title is what these lanes need.
-struct SegmentedSelector<Value: Hashable>: View {
-    let segments: [(value: Value, title: String)]
-    @Binding var selection: Value
+/// The label over a group in a list of plain rows, with the one thing that can
+/// be done to all of it at the end of the line.
+struct GroupHeader: View {
+    let title: String
+    var count: Int?
+    var actionTitle: String?
+    var action: () -> Void = {}
 
     var body: some View {
-        Picker("", selection: $selection.animation(Theme.Motion.snappy)) {
-            ForEach(segments, id: \.value) { segment in
-                Text(segment.title).tag(segment.value)
+        HStack(spacing: 8) {
+            SectionLabel(title: title, count: count)
+            if let actionTitle {
+                Button(actionTitle) {
+                    Haptics.tap(0.5)
+                    action()
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.clay)
+                .buttonStyle(.plain)
             }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+        .plainRow(top: 14, bottom: 2)
+    }
+}
+
+// MARK: - Selector
+
+/// The app's segmented control: a capsule of words, a pill of light behind
+/// the one picked. It slides to the next, and only it: nothing here is live
+/// glass, which re-rendered on every switch.
+///
+/// A segment can carry a count, as a badge beside its word. The system's
+/// control can only show text, which ran the number into the word.
+struct SegmentedSelector<Value: Hashable>: View {
+    let segments: [(value: Value, title: String)]
+    /// How many of something a segment holds. None, or zero, shows nothing.
+    var counts: [Value: Int] = [:]
+    @Binding var selection: Value
+
+    @Namespace private var namespace
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(segments, id: \.value) { segment($0.value, $0.title) }
+        }
+        .padding(3)
+        .background(Color.paperRaised, in: .capsule)
+        .overlay { GlassRim(shape: Capsule()) }
+        // Equal parts of one line: past this the words would be cut short.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .sensoryFeedback(.selection, trigger: selection)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func segment(_ value: Value, _ title: String) -> some View {
+        let isPicked = value == selection
+        let count = counts[value] ?? 0
+        return Button {
+            withAnimation(.page(duration: 0.3)) { selection = value }
+        } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.subheadline.weight(isPicked ? .semibold : .medium))
+                    .minimumScaleFactor(0.8)
+                if count > 0 { CountBadge(count: count) }
+            }
+            .lineLimit(1)
+            .foregroundStyle(isPicked ? Color.ink : .inkMuted)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .background {
+                if isPicked {
+                    Capsule().fill(Color.ink.opacity(0.14))
+                        .matchedGeometryEffect(id: "picked", in: namespace)
+                }
+            }
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
+        .accessibilityAddTraits(isPicked ? .isSelected : [])
+    }
+}
+
+/// A number on a small round ground: how many of something are waiting.
+struct CountBadge: View {
+    let count: Int
+
+    var body: some View {
+        Text(count > 99 ? "99+" : "\(count)")
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(.ink)
+            .contentTransition(.numericText())
+            .padding(.horizontal, 5)
+            .frame(minWidth: 18, minHeight: 18)
+            .background(Color.clay, in: .capsule)
+            .fixedSize()
     }
 }
 
 // MARK: - Forms
 
-/// The app's form chrome, in one place: paper ground, paper rows.
+/// The app's form chrome, in one place: black ground, dark rows.
 ///
 /// Every editor in the app is a `Form` — the system's row layout, keyboard
 /// handling and field semantics are worth keeping — but the default grouped
@@ -680,6 +756,39 @@ struct PaperForm<Content: View>: View {
     }
 }
 
+/// The one action a form leads to: a full-width button under its rows, with a
+/// spinner in place of its title while it works.
+struct FormButton: View {
+    let title: String
+    var isBusy = false
+    let action: () -> Void
+
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Text(title)
+                    .fontWeight(.semibold)
+                    .opacity(isBusy ? 0 : 1)
+                if isBusy {
+                    // The large button would draw it larger than its title,
+                    // and grow to fit.
+                    ProgressView().controlSize(.regular).tint(.white)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .primaryButton()
+        .controlSize(.large)
+        // The system's disabled glass is still bright enough to look tappable.
+        .opacity(isEnabled || isBusy ? 1 : 0.45)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+        .accessibilityLabel(title)
+    }
+}
+
 /// The same treatment for the read-only `List`s (a sent mail, a send history).
 struct PaperList<Content: View>: View {
     @ViewBuilder var content: Content
@@ -695,52 +804,50 @@ struct PaperList<Content: View>: View {
     }
 }
 
-// MARK: - Tiles
+// MARK: - Titles
 
-/// A glyph on a tinted rounded square — the same silhouette and size as a
-/// company's avatar, for a card whose subject is a state rather than a
-/// company: a batch in the queue, a set of bounces, a saved template.
-struct IconTile: View {
-    let systemImage: String
-    var tint: Color = .clay
-    var size: CGFloat = Theme.Avatar.medium
+extension View {
+    /// A tab's title: its name, in large serif, on the same line as the
+    /// buttons beside it. The first tab's is the app's, which is what the
+    /// launch screen's word turns into.
+    func tabTitle(_ tab: AppTab) -> some View {
+        navigationTitle(tab == .companies ? "Aurora" : tab.title)
+            .toolbarTitleDisplayMode(.inlineLarge)
+    }
 
-    var body: some View {
-        Image(systemName: systemImage)
-            .font(.system(size: size * 0.38, weight: .semibold))
-            .foregroundStyle(tint)
-            .contentTransition(.symbolEffect(.replace))
-            .frame(width: size, height: size)
-            .background(tint.opacity(0.16), in: .rect(cornerRadius: size * 0.28, style: .continuous))
+    /// The title of a screen opened from another: small, in the middle of the
+    /// bar, beside the way back.
+    func pageTitle(_ title: String) -> some View {
+        navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The search field under a title, there the whole time.
+    func barSearch(_ text: Binding<String>) -> some View {
+        searchable(text: text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
     }
 }
 
 // MARK: - Empty state
 
-/// A compact empty state for use *inside* a scroll view, where
-/// `ContentUnavailableView` would demand the whole screen.
+/// Nothing here: said in a few quiet words, with a button when there's
+/// something to do about it. A message is for a state that isn't simply empty,
+/// such as a load that failed.
 struct InlineEmptyState: View {
     let title: String
-    let systemImage: String
     var message: String?
-    var tint: Color = .inkFaint
-    /// A button under the message, for a state the user can do something about.
     var actionTitle: String?
     var action: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: systemImage)
-                .font(.title2)
-                .foregroundStyle(tint)
+        VStack(spacing: 8) {
             Text(title)
-                .displayFont(17)
-                .foregroundStyle(.ink)
+                .font(.subheadline)
+                .foregroundStyle(.inkMuted)
             if let message {
                 Text(message)
                     .font(.caption)
-                    .foregroundStyle(.inkMuted)
-                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.inkFaint)
             }
             if let actionTitle, let action {
                 Button(actionTitle) {
@@ -748,14 +855,28 @@ struct InlineEmptyState: View {
                     action()
                 }
                 .secondaryButton()
-                .padding(.top, 4)
+                .padding(.top, 8)
             }
         }
+        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 30)
+        .padding(.vertical, 48)
         .padding(.horizontal, 20)
-        .panel()
         .popIn()
+    }
+}
+
+/// The same, as a whole screen.
+struct EmptyScreen: View {
+    let title: String
+    var message: String?
+    var actionTitle: String?
+    var action: (() -> Void)?
+
+    var body: some View {
+        InlineEmptyState(title: title, message: message, actionTitle: actionTitle, action: action)
+            .frame(maxHeight: .infinity)
+            .paperScreen()
     }
 }
 

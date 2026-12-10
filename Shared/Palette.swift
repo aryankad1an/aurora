@@ -2,8 +2,8 @@ import SwiftUI
 
 /// The app's colours, in one place.
 ///
-/// Retro motion graphics on pure black: neutral greys for surfaces, white ink,
-/// and the burnt orange of a seventies ident carrying every action.
+/// Pure black, neutral greys for surfaces, near-white ink, and one burnt orange
+/// carrying every action.
 /// Colour is scarce on purpose: when almost nothing is coloured, the one thing
 /// that is (a reply, a warning, the accent on a button) is read first. The
 /// stripes are the one place the warm colours appear together, in motion.

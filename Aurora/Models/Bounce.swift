@@ -52,7 +52,9 @@ extension JobStore {
     func bouncedContacts(from sync: ReplySync) -> [BouncedContact] {
         guard !sync.bounces.isEmpty else { return [] }
         var byID: [Contact.ID: (Contact, String)] = [:]
-        for entry in activity where byID[entry.contact.id] == nil {
+        // Only the bounced are kept: the tab bar's badge asks this on every
+        // pass, over a feed thousands of mails long.
+        for entry in activity where sync.bounces[entry.contact.id] != nil && byID[entry.contact.id] == nil {
             byID[entry.contact.id] = (entry.contact, entry.company)
         }
         return sync.bounces.values.compactMap { bounce -> BouncedContact? in

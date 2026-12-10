@@ -16,22 +16,15 @@ struct PersonalisedLineCard: View {
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Label("Your personalised line", systemImage: "sparkles")
-                        .font(.caption.weight(.semibold))
-                        .textCase(.uppercase)
-                        .tracking(0.5)
-                        .foregroundStyle(Color.inkMuted)
+                    Text("Your line")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.inkMuted)
                     Spacer(minLength: 0)
                     Image(systemName: line.isEmpty ? "plus" : "pencil")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Color.clay)
+                        .foregroundStyle(.inkMuted)
                 }
-                if line.isEmpty {
-                    Text("Add a sentence about \(company). It goes into mails to people here wherever a template has the Company line placeholder.")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.inkFaint)
-                        .multilineTextAlignment(.leading)
-                } else {
+                if !line.isEmpty {
                     Text(line)
                         .font(.subheadline)
                         .foregroundStyle(Color.ink)
@@ -82,7 +75,7 @@ struct PersonalisedLineSheet: View {
                     TextEditor(text: $text)
                         .writingToolsBehavior(.disabled)
                         .focused($focused)
-                        .frame(minHeight: 260)
+                        .frame(minHeight: 180)
                         .aiAppliedFlash(trigger: aiFlash, cornerRadius: 8,
                                         inset: EdgeInsets(top: -4, leading: -4, bottom: -4, trailing: -4))
                         .overlay(alignment: .topLeading) {
@@ -105,7 +98,7 @@ struct PersonalisedLineSheet: View {
                         .textCase(nil)
                     }
                 } footer: {
-                    Text("Goes into mails to people at \(company) wherever a template has the Company line placeholder. Use the sparkles button to draft or refine it. The line itself is kept on this device.")
+                    Text("Fills the Company line in a template. Kept on this phone.")
                 }
             }
             .navigationTitle(company)

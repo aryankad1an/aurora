@@ -10,23 +10,18 @@ struct SelectionNoun {
 }
 
 extension View {
-    /// The standard multi-select chrome shared by every list screen, laid out the
-    /// way the system's own apps (Photos, Files, Mail) lay out theirs:
+    /// The multi-select chrome every list shares, laid out the way the system's
+    /// own apps (Photos, Files, Mail) lay out theirs:
     ///
-    /// - the tab bar steps aside and the **bottom toolbar** takes its place,
-    ///   carrying the bulk actions and the count — native toolbar items, so
-    ///   they get the same rounded Liquid Glass, grouping and motion as the tab
-    ///   bar they replace;
+    /// - a **bottom toolbar** arrives, carrying the bulk actions and the count:
+    ///   native toolbar items, so they get the system's Liquid Glass, grouping
+    ///   and motion;
     /// - the navigation bar swaps to **Select All** on the leading side and
     ///   **Done** on the trailing side, hiding the back button meanwhile;
     /// - destructive bulk actions confirm in an alert.
     ///
     /// Screens therefore draw no selection chrome of their own: they show their
     /// normal toolbar items only while `selection.isSelecting` is false.
-    ///
-    /// It used to be a hand-built glass bar in `safeAreaInset`, with a
-    /// card-radius corner rather than the capsule the tab bar has, floating
-    /// *above* the tab bar instead of replacing it, and animated by hand.
     ///
     /// - Parameter all: every row "Select All" should tick — the rows on screen,
     ///   after search.
@@ -42,8 +37,8 @@ extension View {
     /// - Parameter sendableCount: how many of the selection can actually be
     ///   mailed, when that differs from the count (invalid contacts can't).
     /// - Parameter bulkAction: the screen's own constructive bulk action, with its
-    ///   own label so one slot can read "Track"/"Untrack" or "Mark Invalid"/"Mark
-    ///   Valid" depending on what's selected.
+    ///   own label so one slot can read "Favourite"/"Unfavourite" or "Mark
+    ///   Invalid"/"Mark Valid" depending on what's selected.
     func selectionActions<ID: Hashable>(
         _ selection: ListSelection<ID>,
         all: [ID],
@@ -74,7 +69,7 @@ extension View {
 }
 
 /// A labelled bulk action for the selection toolbar, so one slot can present
-/// itself as "Track"/"Untrack" or "Mark Invalid"/"Mark Valid" depending on
+/// itself as "Favourite"/"Unfavourite" or "Mark Invalid"/"Mark Valid" depending on
 /// what's selected. `tint` colours it when the action carries a meaning of its
 /// own — orange for ruling contacts out, green for putting them back.
 struct SelectionBulkAction {
@@ -85,8 +80,7 @@ struct SelectionBulkAction {
 }
 
 /// Whether a list is in selection mode right now, for chrome that lives above
-/// the screens. `RootView` reads it to put the send queue's shelf away: with the
-/// tab bar gone, the shelf drops into its place and covers the selection toolbar.
+/// the screens: the send queue's shelf steps aside for the selection toolbar.
 @Observable
 final class SelectionChrome {
     var isSelecting = false
@@ -129,15 +123,6 @@ private struct SelectionActions<ID: Hashable>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            // Selection mode owns the bottom edge, as it does in Photos: the tab
-            // bar leaves and the toolbar that acts on the selection arrives in
-            // its place, instead of a second bar stacked on top of it.
-            //
-            // `.automatic`, not `.visible`, when not selecting: a list's
-            // `.visible` outranks the `.hidden` of a screen pushed on top of it,
-            // so a company opened from Home or Companies kept its tab bar over
-            // the selection toolbar.
-            .toolbar(isSelecting ? .hidden : .automatic, for: .tabBar)
             .navigationBarBackButtonHidden(isSelecting)
             .onChange(of: isSelecting) { _, selecting in chrome?.isSelecting = selecting }
             // A screen that leaves mid-selection mustn't keep the shelf away.
@@ -153,7 +138,7 @@ private struct SelectionActions<ID: Hashable>: ViewModifier {
             .sensoryFeedback(.selection, trigger: count)
             .uniformDeleteAlert(
                 title: deleteTitle,
-                message: deleteMessage ?? "Are you sure you want to permanently delete the selected \(noun.plural)? This action cannot be undone.",
+                message: deleteMessage ?? "This can't be undone.",
                 isPresented: $confirmingDelete,
                 onDelete: { onDelete?() }
             )
@@ -161,17 +146,19 @@ private struct SelectionActions<ID: Hashable>: ViewModifier {
 
     @ToolbarContentBuilder
     private var navigationItems: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button(isAllSelected ? "Deselect All" : "Select All") {
-                withAnimation(Theme.Motion.snappy) {
-                    if isAllSelected {
-                        selection.ids.subtract(all)
-                    } else {
-                        selection.ids.formUnion(all)
+        // A list too long to take in one tap has no button for it.
+        if !all.isEmpty {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(isAllSelected ? "Deselect All" : "Select All") {
+                    withAnimation(Theme.Motion.snappy) {
+                        if isAllSelected {
+                            selection.ids.subtract(all)
+                        } else {
+                            selection.ids.formUnion(all)
+                        }
                     }
                 }
             }
-            .disabled(all.isEmpty)
         }
         ToolbarItem(placement: .topBarTrailing) {
             DoneButton { selection.exit() }

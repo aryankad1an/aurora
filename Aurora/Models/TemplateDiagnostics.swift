@@ -142,8 +142,8 @@ enum TemplateDiagnostics {
             findings.append(TemplateFinding(
                 id: "recipients-company-line",
                 severity: .warning,
-                title: none ? "No company on Home has a company line yet"
-                            : "\(recipients.companiesWithoutLine) of \(recipients.companies) companies on Home have no company line",
+                title: none ? "No favourite has a company line yet"
+                            : "\(recipients.companiesWithoutLine) of \(recipients.companies) favourites have no company line",
                 detail: "\(MailPlaceholder.companyPersonalised.token) is left out of mail to people there. "
                     + "Write one from a company's page, under Your personalised line.",
                 token: MailPlaceholder.companyPersonalised.token,
@@ -248,7 +248,7 @@ enum TemplateDiagnostics {
 struct RecipientCoverage {
     var total = 0
     var missingPosition = 0
-    /// Companies on Home, and how many of them have no personalised line.
+    /// Favourites, and how many of them have no personalised line.
     var companies = 0
     var companiesWithoutLine = 0
 

@@ -42,11 +42,9 @@ struct SendChooserView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            HStack(spacing: -10) {
-                ForEach(companies.prefix(4)) { company in
-                    CompanyLogo(job: company, size: 34)
-                        .overlay(RoundedRectangle(cornerRadius: 34 * 0.28, style: .continuous)
-                            .strokeBorder(Color.paper, lineWidth: 2))
+            HStack(spacing: 6) {
+                ForEach(companies.prefix(3)) { company in
+                    CompanyLogo(job: company, size: Theme.Avatar.small)
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -144,10 +142,10 @@ enum SendAudience: CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .fresh: "People you've never written to."
-        case .quiet: "Never mailed, or last mailed over 30 days ago — and no reply."
-        case .followUp: "Mailed over a week ago, still no answer."
-        case .everyone: "Every valid contact, including people who replied."
+        case .fresh: "Never written to"
+        case .quiet: "No mail in 30 days, no reply"
+        case .followUp: "Mailed over a week ago, no reply"
+        case .everyone: "Including people who replied"
         }
     }
 
@@ -207,12 +205,7 @@ private struct AudienceCard: View {
         Button { onChoose(recipients) } label: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: audience.systemImage)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(audience.tint)
-                        .frame(width: 36, height: 36)
-                        .background(audience.tint.opacity(0.15),
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    HaloMark(symbol: audience.systemImage, tint: audience.tint, size: Theme.Avatar.small)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(audience.title)
                             .font(.headline)
@@ -282,7 +275,7 @@ private struct DistributionBar: View {
 
             Text(segments.isEmpty ? "Nobody right now"
                  : segments.prefix(3).map { "\($0.name) \($0.count)" }.joined(separator: " · ")
-                 + (segments.count > 3 ? " · +\(segments.count - 3)" : ""))
+                 + (segments.count > 3 ? " · +\(segments.count - 3) more" : ""))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.inkFaint)
                 .lineLimit(1)

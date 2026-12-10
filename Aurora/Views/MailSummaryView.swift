@@ -2,17 +2,17 @@ import SwiftUI
 
 /// A mail that was sent, shown the way Mail shows a message: who it went to
 /// and when, the subject set large, then the body exactly as it was delivered.
-/// When they answered, the reply sits above it. Shown from Activity, Quick
-/// Actions and a contact's send history.
-///
-/// It used to be a settings-style form — Name, Email, Company and Position as
-/// four labelled rows, the subject and body as two more — which read as a
-/// record about a mail rather than as the mail.
+/// When they answered, the reply sits above it. Shown from Activity and a
+/// contact's send history.
 struct MailSummaryView: View {
     let contact: Contact
     let company: String
     /// The send this is, so it can be checked for a bounce on its own.
     var sendID: String? = nil
+    /// Go to who it went to, and to their company. Nil where they're the
+    /// screen behind this sheet.
+    var onOpenContact: (() -> Void)? = nil
+    var onOpenCompany: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -33,7 +33,7 @@ struct MailSummaryView: View {
               let days = Calendar.current.dateComponents([.day], from: sent, to: replied).day else {
             return nil
         }
-        return days == 0 ? "the same day" : "\(days) day\(days == 1 ? "" : "s")"
+        return days == 0 ? "Same day" : "After \(days) day\(days == 1 ? "" : "s")"
     }
 
     /// Who answered, when it wasn't the address the mail went to — the normal
@@ -74,31 +74,20 @@ struct MailSummaryView: View {
 
     private var letter: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 12) {
-                MonogramAvatar(text: contact.displayName, size: Theme.Avatar.medium)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(contact.displayName)
-                        .font(.headline)
+            recipient
+                .padding(14)
+
+            if let onOpenCompany, !company.isEmpty {
+                Divider().overlay(Color.hairline)
+                way(to: onOpenCompany) {
+                    Label(company, systemImage: "building.2")
+                        .font(.subheadline)
                         .foregroundStyle(.ink)
                         .lineLimit(1)
-                    if !contact.email.isEmpty {
-                        Text(contact.email)
-                            .font(.subheadline)
-                            .foregroundStyle(.inkMuted)
-                            .lineLimit(1)
-                            .textSelection(.enabled)
-                    }
-                    let role = [contact.position, company].filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !role.isEmpty {
-                        Text(role)
-                            .font(.caption)
-                            .foregroundStyle(.inkMuted)
-                            .lineLimit(2)
-                    }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
             }
-            .padding(14)
 
             Divider().overlay(Color.hairline)
 
@@ -122,7 +111,7 @@ struct MailSummaryView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 4)
                 } else {
-                    Text("The message itself wasn't recorded for this mail.")
+                    Text("Message not recorded")
                         .font(.callout)
                         .foregroundStyle(.inkFaint)
                         .padding(.top, 4)
@@ -131,6 +120,58 @@ struct MailSummaryView: View {
             .padding(14)
         }
         .panel(radius: Theme.Radius.hero)
+    }
+
+    /// Who it went to, which leads to them.
+    @ViewBuilder
+    private var recipient: some View {
+        let face = HStack(alignment: .top, spacing: 12) {
+            HaloMark(text: contact.displayName, size: Theme.Avatar.medium)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(contact.displayName)
+                    .font(.headline)
+                    .foregroundStyle(.ink)
+                    .lineLimit(1)
+                if !contact.email.isEmpty {
+                    Text(contact.email)
+                        .font(.subheadline)
+                        .foregroundStyle(.inkMuted)
+                        .lineLimit(1)
+                        .textSelection(.enabled)
+                }
+                // The company has its own line when it can be opened.
+                let role = [contact.position, onOpenCompany == nil ? company : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !role.isEmpty {
+                    Text(role)
+                        .font(.caption)
+                        .foregroundStyle(.inkMuted)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let onOpenContact {
+            way(to: onOpenContact) { face }
+        } else {
+            face
+        }
+    }
+
+    /// A line that leads somewhere, with the chevron that says so.
+    private func way(to action: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                label()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.inkFaint)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Delivery
@@ -144,10 +185,12 @@ struct MailSummaryView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(state.tint)
                 .contentTransition(.symbolEffect(.replace))
-            Text(state.detail)
-                .font(.caption)
-                .foregroundStyle(.inkMuted)
-                .fixedSize(horizontal: false, vertical: true)
+            if let detail = state.detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button {
                 Task { await check() }
             } label: {
@@ -210,7 +253,7 @@ struct MailSummaryView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            let details = [turnaround.map { "After \($0)" }, otherReplier.map { "from \($0)" }]
+            let details = [turnaround, otherReplier.map { "from \($0)" }]
                 .compactMap { $0 }.joined(separator: " · ")
             if !details.isEmpty {
                 Text(details)
@@ -248,14 +291,14 @@ struct MailSummaryView: View {
 /// What the delivery card says.
 private struct DeliveryState {
     let title: String
-    let detail: String
+    let detail: String?
     let systemImage: String
     let tint: Color
 
     init(bounce: Bounce?, checked: ReplySync.BounceCheck?) {
         if let bounce {
             title = "Bounced · \(bounce.reason.label)"
-            detail = bounce.reason.explanation + " It's in Activity's Bounced lane."
+            detail = bounce.reason.explanation
             systemImage = "arrow.uturn.backward.circle.fill"
             tint = .statusInvalid
             return
@@ -263,12 +306,12 @@ private struct DeliveryState {
         switch checked {
         case .replied:
             title = "Delivered"
-            detail = "They answered it, so it reached them. Check for Replies records the answer."
+            detail = "They replied, so it reached them."
             systemImage = "checkmark.circle.fill"
             tint = .statusDone
         case .clear:
             title = "No bounce found"
-            detail = "Nothing in your mailbox says this mail failed — checked just now. Most bounces arrive within minutes; some servers take a day."
+            detail = "Checked just now. Some servers take a day to say."
             systemImage = "checkmark.circle.fill"
             tint = .statusDone
         case .failed(let reason):
@@ -278,7 +321,7 @@ private struct DeliveryState {
             tint = .kraft
         case .bounced, nil:
             title = "No bounce seen yet"
-            detail = "Gmail's failure notices are read on every sync. Check this one now to look through its thread and your whole mailbox for it."
+            detail = nil
             systemImage = "envelope.badge"
             tint = .inkMuted
         }

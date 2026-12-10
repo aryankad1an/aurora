@@ -10,37 +10,21 @@ struct OnboardingView: View {
 
         NavigationStack {
             PaperForm {
-                Section {
-                    Text("Tell us about yourself. This fills in your mail templates and is saved to your account.")
-                        .font(.subheadline)
-                        .foregroundStyle(.inkMuted)
-                }
-
                 ProfileFields(profile: $store.profile)
 
                 Section {
-                    Button {
+                    FormButton(title: "Continue", isBusy: store.isSaving) {
                         Haptics.press()
                         Task {
                             // The one gate into the app: worth saying plainly
                             // which way it went before the screen changes.
                             if await store.save() { Haptics.success() } else { Haptics.failure() }
                         }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if store.isSaving {
-                                ProgressView().tint(.white)
-                            } else {
-                                Text("Continue").fontWeight(.semibold)
-                            }
-                            Spacer()
-                        }
                     }
                     .disabled(store.profile.name.trimmingCharacters(in: .whitespaces).isEmpty || store.isSaving)
                 }
             }
-            .navigationTitle("Set Up Profile")
+            .navigationTitle("About You")
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled()
             .messageAlert("Couldn't save profile", message: store.errorMessage) {
@@ -56,19 +40,19 @@ struct ProfileFields: View {
     @Binding var profile: Profile
 
     var body: some View {
-        Section("About") {
+        Section {
             TextField("Name", text: $profile.name)
         }
 
         Section("Education") {
-            Toggle("Currently studying?", isOn: $profile.isStudying)
+            Toggle("Studying", isOn: $profile.isStudying)
             if profile.isStudying {
                 TextField("College", text: $profile.college)
             }
         }
 
         Section("Work") {
-            Toggle("Currently working?", isOn: $profile.isWorking)
+            Toggle("Working", isOn: $profile.isWorking)
             if profile.isWorking {
                 TextField("Company", text: $profile.company)
                 TextField("Position", text: $profile.position)
@@ -86,7 +70,7 @@ struct ProfileFields: View {
             // Templates can reference {Resume-Link}; an unset one renders as a
             // gap in every mail that does, which is invisible from the mail.
             if profile.resumeLink.isEmpty {
-                Text("Templates using {Resume-Link} send with a blank space until this is filled in.")
+                Text("Templates using {Resume-Link} leave a gap without this.")
             }
         }
     }

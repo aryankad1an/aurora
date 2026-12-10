@@ -34,9 +34,4 @@ extension Transition where Self == LiquidMaterialize {
     static var glassRise: LiquidMaterialize {
         LiquidMaterialize(scale: 0.94, anchor: .bottom, offset: CGSize(width: 0, height: 20))
     }
-
-    /// A glass capsule appearing in place.
-    static var glassPop: LiquidMaterialize {
-        LiquidMaterialize(scale: 0.88)
-    }
 }
