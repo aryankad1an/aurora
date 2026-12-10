@@ -66,15 +66,15 @@ struct TemplatesView: View {
                 TopBarPrimary(title: "New Template", systemImage: "plus") { isAdding = true },
                 isHidden: selection.isSelecting
             ) {
-                Button { selection.enter() } label: {
-                    Label("Select", systemImage: "checkmark.circle")
+                Button { isAdding = true } label: {
+                    Label("New Template", systemImage: "plus")
                 }
-                .disabled(store.templates.isEmpty)
-                if store.templates.isEmpty {
-                    Button { Task { await store.save(.starter) } } label: {
-                        Label("Add an Example", systemImage: "doc.badge.plus")
-                    }
+                Button { Task { await store.save(.starter) } } label: {
+                    Label("Add an Example", systemImage: "doc.badge.plus")
                 }
+            } leading: {
+                SelectButton { selection.enter() }
+                    .disabled(store.templates.isEmpty)
             }
             .selectionActions(
                 selection,

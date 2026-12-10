@@ -98,9 +98,9 @@ struct ActivityView: View {
                     }
                 }
             ) {
-                Button("Check History", systemImage: "clock.arrow.circlepath") { showsCheckHistory = true }
-                Divider()
                 QueueClearItems { clearingQueue = true }
+            } leading: {
+                Button("Check History", systemImage: "clock.arrow.circlepath") { showsCheckHistory = true }
             }
             .sheet(item: $summaryItem, onDismiss: {
                 openContact = pendingContact
@@ -264,7 +264,6 @@ struct ActivityView: View {
                         .frame(height: 16)
                 }
                 .padding(.bottom, -16)
-                .ignoresSafeArea(edges: .top)
                 .allowsHitTesting(false)
             }
     }

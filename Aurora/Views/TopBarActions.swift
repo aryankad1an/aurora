@@ -27,14 +27,26 @@ extension View {
         isHidden: Bool = false,
         @ViewBuilder more: () -> More
     ) -> some View {
-        modifier(TopBarActions(primary: primary, isHidden: isHidden, more: more()))
+        topBarActions(primary, isHidden: isHidden, more: more) { EmptyView() }
+    }
+
+    /// The same, with more buttons at the leading edge, over a tab's title:
+    /// what changes what's listed, rather than adding to it.
+    func topBarActions<More: View, Leading: View>(
+        _ primary: TopBarPrimary?,
+        isHidden: Bool = false,
+        @ViewBuilder more: () -> More,
+        @ViewBuilder leading: () -> Leading
+    ) -> some View {
+        modifier(TopBarActions(primary: primary, isHidden: isHidden, more: more(), leading: leading()))
     }
 }
 
-private struct TopBarActions<More: View>: ViewModifier {
+private struct TopBarActions<More: View, Leading: View>: ViewModifier {
     let primary: TopBarPrimary?
     let isHidden: Bool
     let more: More
+    let leading: Leading
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Bumped on every arrival; each glyph bounces when its own count changes,
@@ -50,6 +62,9 @@ private struct TopBarActions<More: View>: ViewModifier {
         content
             .toolbar {
                 if !isHidden {
+                    if Leading.self != EmptyView.self {
+                        ToolbarItemGroup(placement: .topBarLeading) { leading.tint(.ink) }
+                    }
                     if let primary {
                         ToolbarItem(placement: .topBarTrailing) { primaryButton(primary) }
                     }
@@ -90,5 +105,14 @@ private struct TopBarActions<More: View>: ViewModifier {
             try? await Task.sleep(for: primary == nil ? .zero : Self.ripple)
             moreArrival += 1
         }
+    }
+}
+
+/// Starts a selection, from the leading edge of the top bar.
+struct SelectButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("Select", systemImage: "checkmark.circle", action: action)
     }
 }

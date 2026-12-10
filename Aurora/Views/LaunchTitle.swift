@@ -134,7 +134,9 @@ struct LaunchCover: View {
     var body: some View {
         LaunchTitle(isRevealed: isRevealed)
             .padding(.horizontal, 16)
-            .padding(.vertical, isRevealed ? 1 : 10)
+            // Where the first tab's title is: under its buttons.
+            .padding(.top, isRevealed ? 57 : 10)
+            .padding(.bottom, 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isRevealed ? .topLeading : .center)
             // The word is in the middle of the whole screen: the bars at its
             // top and bottom aren't the same height.

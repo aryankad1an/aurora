@@ -109,6 +109,12 @@ struct CompanyListView: View {
                 isHidden: selection.isSelecting
             ) {
                 menu
+            } leading: {
+                Menu { filterMenu } label: {
+                    Label("Filter", systemImage: isFiltering ? "line.3.horizontal.decrease.circle.fill"
+                                                             : "line.3.horizontal.decrease")
+                }
+                SelectButton { selection.enter() }
             }
             .selectionActions(
                 selection,
@@ -340,18 +346,11 @@ struct CompanyListView: View {
 
     @ViewBuilder
     private var menu: some View {
-        Section {
-            Button { isAddingContact = true } label: {
-                Label("Add Contact", systemImage: "person.crop.circle.badge.plus")
-            }
-            Button { selection.enter() } label: {
-                Label("Select", systemImage: "checkmark.circle")
-            }
+        Button { isAddingCompany = true } label: {
+            Label("Add Company", systemImage: "building.2")
         }
-        Section {
-            Menu { filterMenu } label: {
-                Label("Filter", systemImage: "line.3.horizontal.decrease")
-            }
+        Button { isAddingContact = true } label: {
+            Label("Add Contact", systemImage: "person.crop.circle.badge.plus")
         }
     }
 }

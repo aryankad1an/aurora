@@ -807,12 +807,12 @@ struct PaperList<Content: View>: View {
 // MARK: - Titles
 
 extension View {
-    /// A tab's title: its name, in large serif, on the same line as the
-    /// buttons beside it. The first tab's is the app's, which is what the
-    /// launch screen's word turns into.
+    /// A tab's title: its name, in large serif, under the buttons, scrolling
+    /// up out of the way with the page. The first tab's is the app's, which is
+    /// what the launch screen's word turns into.
     func tabTitle(_ tab: AppTab) -> some View {
         navigationTitle(tab == .companies ? "Aurora" : tab.title)
-            .toolbarTitleDisplayMode(.inlineLarge)
+            .toolbarTitleDisplayMode(.large)
     }
 
     /// The title of a screen opened from another: small, in the middle of the
