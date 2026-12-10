@@ -16,7 +16,7 @@ addresses are sealed. The scripts open them through
 README). Nothing here writes contacts.
 
 ```bash
-# 0. Once: run migration.sql in the Supabase SQL editor (it's also in the main README).
+# 0. Once: run migration.sql in the Supabase SQL editor.
 # 1. Download companies.json from the ledger's data files.
 # 2. Who to crawl: every ledger company's website, and the mail domain of every
 #    catalog company the ledger doesn't cover. Then crawl them.
