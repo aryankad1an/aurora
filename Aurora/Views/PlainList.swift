@@ -64,7 +64,7 @@ struct PlainFilter: Identifiable {
 ///
 /// Items ease in as they scroll onto the screen and out as they leave it, and
 /// holding one opens `rowMenu` for it. While `selection` is selecting, a tap
-/// ticks instead of opening.
+/// ticks instead of opening; two fingers drawn down the items tick them too.
 struct PlainList<RowMenu: View>: View {
     let rows: [PlainRow]
     @Binding var query: String
@@ -89,6 +89,8 @@ struct PlainList<RowMenu: View>: View {
     @State private var pick = IndexPick()
     /// Set once the items are on screen, which brings them in.
     @State private var hasArrived = false
+    /// Where the rows are, for two fingers sweeping down them.
+    @State private var sweep = SweepRows()
 
     private var isSelecting: Bool { selection?.isSelecting ?? false }
 
@@ -161,6 +163,8 @@ struct PlainList<RowMenu: View>: View {
                     // Results settle into place as the search narrows, and a new
                     // favourite glides to the top.
                     .animation(.smooth(duration: 0.35).paced, value: rows.map(\.id))
+                    .contentShape(.rect)
+                    .sweepSelect(selection, ids: rows.map(\.id), in: sweep)
             }
             .scrollIndicators(stops.isEmpty ? .automatic : .hidden)
             .scrollDismissesKeyboard(.immediately)
@@ -211,6 +215,7 @@ struct PlainList<RowMenu: View>: View {
                     .modifier(Cascade(order: order[row.id], hasArrived: hasArrived))
                     .contentShape(.contextMenuPreview, .rect(cornerRadius: card == nil ? 14 : Theme.Radius.hero, style: .continuous))
                     .contextMenu { rowMenu(row.id) }
+                    .sweepRow(row.id, in: sweep)
                     .scrollsInAndOut()
                     .transition(.asymmetric(insertion: .scale(scale: 0.92).combined(with: .opacity),
                                             removal: .opacity))
