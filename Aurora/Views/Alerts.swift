@@ -121,6 +121,9 @@ final class PromptCenter {
             self.window = window
         }
         window?.isHidden = false
+        // Laid out before anything on it moves, or a first pane animates into
+        // shape as it slides in.
+        window?.layoutIfNeeded()
         return true
     }
 
@@ -158,6 +161,8 @@ private struct PromptStage: View {
                     .accessibilityHidden(true)
                     .transition(.opacity)
                 PromptCard(prompt: prompt) { center.answer(prompt.id, with: $0) }
+                    // Its words and its pane move as one.
+                    .geometryGroup()
                     .id(prompt.id)
                     .transition(reduceMotion ? .opacity : .offset(y: 420))
             }
@@ -165,6 +170,7 @@ private struct PromptStage: View {
         .overlay(alignment: .top) {
             if let notice = center.notice {
                 NoticePane(notice: notice, center: center)
+                    .geometryGroup()
                     .id(notice.id)
                     .transition(reduceMotion ? .opacity : .offset(y: -240))
             }
