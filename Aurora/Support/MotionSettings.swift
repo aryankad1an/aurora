@@ -8,9 +8,13 @@ final class MotionSettings {
     static let speeds: ClosedRange<Double> = 0.5...2
     static let standardSpeed = 1.0
     static let standardBlur = 0.5
+    /// How much faster the app moves at 1 than its animations are written.
+    private static let base = 1.4
 
     /// How fast everything moves: 2 is twice as fast.
     var speed: Double { didSet { store.set(speed, forKey: "motion.speed") } }
+    /// What to play an animation at for that.
+    var pace: Double { speed * Self.base }
     /// How much a page smears as it slides, from none to 1.
     var blur: Double { didSet { store.set(blur, forKey: "motion.blur") } }
     /// How a page gathers and loses speed.
@@ -98,7 +102,7 @@ enum MotionCurve: String, CaseIterable, Identifiable {
 
 extension Animation {
     /// At the speed set in Settings.
-    var paced: Animation { speed(MotionSettings.shared.speed) }
+    var paced: Animation { speed(MotionSettings.shared.pace) }
 
     /// A page, or the pill of a switcher, sliding along: on the curve set in
     /// Settings, at its speed.
@@ -113,7 +117,7 @@ enum PageMotion {
     /// How long it takes to pass `pages` pages. Further takes a little longer,
     /// not in proportion.
     static func length(_ pages: Int) -> TimeInterval {
-        (0.4 + 0.12 * Double(max(pages, 1) - 1)) / MotionSettings.shared.speed
+        (0.4 + 0.12 * Double(max(pages, 1) - 1)) / MotionSettings.shared.pace
     }
 
     /// When it's as good as there: a spring takes a while over its last point.

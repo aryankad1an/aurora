@@ -34,7 +34,7 @@ struct AnimationSettingsView: View {
         // Stays in sight, whichever setting is being changed.
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 8) {
-                SlidePreview(speed: motion.speed, blur: motion.blur, bezier: motion.bezier)
+                SlidePreview(speed: motion.pace, blur: motion.blur, bezier: motion.bezier)
                     .frame(height: 152)
                     .clipShape(.rect(cornerRadius: Theme.Radius.hero, style: .continuous))
                     .accessibilityHidden(true)
