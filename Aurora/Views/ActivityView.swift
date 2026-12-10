@@ -182,7 +182,9 @@ struct ActivityView: View {
         }
         // Results settle into place as the search narrows.
         .animation(.smooth(duration: 0.35).paced, value: query)
-        .safeAreaBar(edge: .top, spacing: 0) { switcher }
+        // Not a `safeAreaBar`: that blurs the rows passing under it, frame by
+        // frame, where the switcher's own black hides them already.
+        .safeAreaInset(edge: .top, spacing: 0) { switcher }
         // A pull here means "is there anything new?", and the answer to that lives
         // in Gmail, not in the database.
         .refreshable { await checkForReplies() }
@@ -277,6 +279,8 @@ struct ActivityView: View {
                         .frame(height: 16)
                 }
                 .padding(.bottom, -16)
+                // Up behind the search field too, short of the large title.
+                .padding(.top, -50)
                 .allowsHitTesting(false)
             }
     }
@@ -305,6 +309,7 @@ struct ActivityView: View {
     private static func feed(_ entries: [ActivityEntry], lane: Lane, query: String) -> [ActivityEntry] {
         // Folded once for the whole feed, not once per entry.
         let search = SearchQuery(query)
+        if search == nil, lane != .replied { return entries }
         return entries.filter { entry in
             if lane == .replied, !entry.contact.hasReplied { return false }
             guard let search else { return true }
@@ -425,9 +430,11 @@ private struct ActivityFeed: View {
             InlineEmptyState(title: isReplied ? "No replies" : "Nothing here")
                 .plainRow()
         } else {
-            ForEach(Self.days(entries.prefix(limit)), id: \.day) { group in
-                GroupHeader(title: Self.label(group.day))
-                ForEach(group.entries) { entry in
+            ForEach(Self.lines(entries.prefix(limit))) { line in
+                switch line {
+                case .day(let day):
+                    GroupHeader(title: Self.label(day))
+                case .mail(let entry):
                     FeedRow(entry: entry, showsSubject: isReplied) { onOpen(entry) }
                         .plainRow()
                         .contextMenu {
@@ -453,7 +460,21 @@ private struct ActivityFeed: View {
         return day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
     }
 
-    private static func days(_ entries: ArraySlice<ActivityEntry>) -> [(day: Date, entries: [ActivityEntry])] {
+    /// A line of the feed: one flat run of them, so the list only builds the
+    /// ones on screen.
+    private enum Line: Identifiable {
+        case day(Date)
+        case mail(ActivityEntry)
+
+        var id: AnyHashable {
+            switch self {
+            case .day(let day): day
+            case .mail(let entry): entry.id
+            }
+        }
+    }
+
+    private static func lines(_ entries: ArraySlice<ActivityEntry>) -> [Line] {
         let calendar = Calendar.current
         var order: [Date] = []
         var byDay: [Date: [ActivityEntry]] = [:]
@@ -462,7 +483,7 @@ private struct ActivityFeed: View {
             if byDay[key] == nil { order.append(key) }
             byDay[key, default: []].append(entry)
         }
-        return order.map { ($0, byDay[$0] ?? []) }
+        return order.flatMap { day in [Line.day(day)] + (byDay[day] ?? []).map(Line.mail) }
     }
 }
 
