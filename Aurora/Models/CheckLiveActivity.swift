@@ -7,8 +7,10 @@ import SwiftUI
 /// ended when it does, saying what it found: for ten minutes when it found
 /// anything, a minute when not.
 ///
-/// It steps aside for the send queue's Live Activity and background task, which
-/// already say when they're checking for bounces. A Live Activity can only be started with the
+/// It steps aside for the system's card while `CheckBackgroundTask` holds the
+/// check, and for the send queue's Live Activity and background task, which
+/// already say when they're checking for bounces: there's only ever one card
+/// for what the app is doing. A Live Activity can only be started with the
 /// app open, so checks the phone runs by itself (`BackgroundCheck`) tell what
 /// they find in notifications instead.
 @MainActor
@@ -57,7 +59,8 @@ final class CheckLiveActivity {
         }
         let startedAt = checkStartedAt ?? .now
         checkStartedAt = startedAt
-        if SendBackgroundTask.shared.isHolding || SendLiveActivity.shared.isShowing {
+        if CheckBackgroundTask.shared.isHolding || SendBackgroundTask.shared.isHolding
+            || SendLiveActivity.shared.isShowing {
             end(with: nil)
             return
         }

@@ -8,9 +8,11 @@ import SwiftUI
 /// another — and ended, showing how it finished, when the queue has nothing
 /// left to do.
 ///
-/// While `SendBackgroundTask` holds the queue, iOS shows its progress in a card
-/// of its own, which can't be hidden or drawn in the app's look. This one
-/// stays up beside it: it's the one that says who the mail is going to.
+/// While `SendBackgroundTask` holds the queue, iOS already shows the run in a
+/// Live Activity of its own, which can't be hidden; this one steps aside then,
+/// so the run is only ever one card. It covers what that one doesn't: a run
+/// iOS refused background time for, a batch stopped or waiting to retry, and a
+/// scheduled batch coming up.
 ///
 /// `MailQueue` calls `sync(with:)` whenever something on it changes (its
 /// `onChange`); this works out what the activity should say and only talks to
@@ -21,7 +23,8 @@ final class SendLiveActivity {
 
     private var activity: Activity<SendActivityAttributes>?
     private var shown: ActivityContent<SendActivityAttributes.ContentState>?
-    /// The batch last shown: a batch that stops is kept showing, paused.
+    /// The batch last shown, here or in the background task's card: a batch
+    /// that stops is kept showing, paused, whichever card it was in.
     private var batchID: String?
     /// Whether this launch has looked for an activity a previous one left up.
     private var adopted = false
@@ -51,6 +54,15 @@ final class SendLiveActivity {
         self.queue = queue
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         adoptLeftover()
+        if SendBackgroundTask.shared.isHolding {
+            if let running = queue.running { batchID = running.id.uuidString }
+            if let activity {
+                self.activity = nil
+                shown = nil
+                Task { await activity.end(nil, dismissalPolicy: .immediate) }
+            }
+            return
+        }
         guard let content = Self.content(for: queue) else {
             // The run is over: a card swiped away may go up for the next.
             dismissedBatchID = nil
