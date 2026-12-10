@@ -6,10 +6,9 @@ import WidgetKit
 nonisolated struct AuroraEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetSnapshot?
-    let savedAt: Date?
 
     /// Made-up figures for the widget gallery and the placeholder.
-    static let sample = AuroraEntry(date: .now, snapshot: .sample, savedAt: .now)
+    static let sample = AuroraEntry(date: .now, snapshot: .sample)
 }
 
 /// Reads what the app left in the App Group. The timeline adds an entry when
@@ -37,22 +36,21 @@ nonisolated struct AuroraProvider: TimelineProvider {
     }
 
     private static func entry(_ saved: WidgetShelf.Saved?, at date: Date) -> AuroraEntry {
-        AuroraEntry(date: date, snapshot: saved?.snapshot.aligned(to: date), savedAt: saved?.savedAt)
+        AuroraEntry(date: date, snapshot: saved?.snapshot.aligned(to: date))
     }
 }
 
-/// Aurora at a glance: the week as a striped sunset — one band a day, brighter
-/// the more mail went — with the reply rate, the streak and what the queue
-/// sends next. Every size, on the Home Screen and the Lock Screen.
+/// Aurora at a glance: the mail sent each day as the northern lights, with the
+/// reply rate and what the queue sends next. Every size, on the Home Screen and the Lock Screen.
 struct AuroraPulseWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: WidgetShelf.pulseKind, provider: AuroraProvider()) { entry in
             PulseView(entry: entry)
-                .containerBackground(for: .widget) { WidgetGround() }
+                .containerBackground(for: .widget) { Color.paper }
                 .widgetURL(URL(string: "aurora://home"))
         }
         .configurationDisplayName("Aurora")
-        .description("Your week of outreach as a sunset, with replies, your streak and the next send.")
+        .description("Your mail, who wrote back, and what sends next.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge,
                             .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
@@ -63,7 +61,7 @@ struct AuroraRepliesWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: WidgetShelf.repliesKind, provider: AuroraProvider()) { entry in
             RepliesView(entry: entry)
-                .containerBackground(for: .widget) { WidgetGround() }
+                .containerBackground(for: .widget) { Color.paper }
                 .widgetURL(URL(string: "aurora://activity/replied"))
         }
         .configurationDisplayName("Replies")

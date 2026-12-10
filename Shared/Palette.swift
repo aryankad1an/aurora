@@ -5,8 +5,7 @@ import SwiftUI
 /// Pure black, neutral greys for surfaces, near-white ink, and one burnt orange
 /// carrying every action.
 /// Colour is scarce on purpose: when almost nothing is coloured, the one thing
-/// that is (a reply, a warning, the accent on a button) is read first. The
-/// stripes are the one place the warm colours appear together, in motion.
+/// that is (a reply, a warning, the accent on a button) is read first.
 ///
 /// There is one appearance. The app forces dark (`RootView`), so system
 /// chrome agrees with these values everywhere. Shared with the widget
@@ -51,10 +50,6 @@ enum Palette {
     static let kraft = Color(hex: 0xF2B441)
     /// Destructive and broken: delete, a template that won't render.
     static let danger = Color(hex: 0xE5483B)
-
-    /// The ident's stripes, top to bottom: mustard, orange, vermilion, rust.
-    static let stripes: [Color] = [Color(hex: 0xF2B441), Color(hex: 0xF28A3A),
-                                   Color(hex: 0xE5583A), Color(hex: 0xB53F2E)]
 }
 
 /// The palette as `Color` members, so `Color.clay` reads naturally in a fill.
@@ -103,6 +98,44 @@ extension Color {
                   green: Double((hex >> 8) & 0xFF) / 255,
                   blue: Double(hex & 0xFF) / 255)
     }
+}
+
+// MARK: - People
+
+extension Color {
+    /// A stable accent color derived from `text`, so the same name always gets the
+    /// same color everywhere it appears — an avatar, a filter chip, the tint of a
+    /// timeline card — and those readings agree with each other.
+    ///
+    /// The bucket comes from a djb2 hash rather than a sum of code points: summing
+    /// barely mixes the low bits, so real names (similar lengths, overlapping
+    /// letters) collided in visible clumps — a list would show the same color three
+    /// rows running. Swift's own `hashValue` isn't an option, since it's seeded per
+    /// process and would repaint every avatar on each launch.
+    /// The palette is muted on purpose. Saturated system colours turned a list of
+    /// contacts into a bag of sweets and drowned the two colours that carry
+    /// meaning here — clay for actions, olive for replies. These are desaturated
+    /// enough to sit under the accent while still telling two rows apart, and
+    /// mid-toned enough to hold white text in either appearance.
+    static func monogram(for text: String) -> Color {
+        var hash: UInt64 = 5381
+        for byte in text.utf8 {
+            hash = (hash &* 33) ^ UInt64(byte)
+        }
+        return monogramPalette[Int(hash % UInt64(monogramPalette.count))]
+    }
+
+    /// Built once, not per avatar drawn.
+    private static let monogramPalette: [Color] = [
+        Color(red: 0.62, green: 0.36, blue: 0.24),   // clay
+        Color(red: 0.42, green: 0.47, blue: 0.36),   // olive
+        Color(red: 0.35, green: 0.44, blue: 0.53),   // slate
+        Color(red: 0.55, green: 0.40, blue: 0.47),   // plum
+        Color(red: 0.63, green: 0.51, blue: 0.30),   // kraft
+        Color(red: 0.31, green: 0.48, blue: 0.47),   // teal
+        Color(red: 0.48, green: 0.42, blue: 0.56),   // iris
+        Color(red: 0.58, green: 0.34, blue: 0.33)    // rust
+    ]
 }
 
 // MARK: - Type

@@ -20,47 +20,33 @@ struct PulseView: View {
     private func content(_ s: WidgetSnapshot) -> some View {
         switch family {
         case .systemMedium: PulseMedium(s: s, date: entry.date)
-        case .systemLarge: PulseLarge(s: s, date: entry.date, savedAt: entry.savedAt)
-        case .systemExtraLarge: PulseExtraLarge(s: s, date: entry.date, savedAt: entry.savedAt)
+        case .systemLarge: PulseLarge(s: s, date: entry.date)
+        case .systemExtraLarge: PulseExtraLarge(s: s, date: entry.date)
         case .accessoryCircular: PulseCircular(s: s)
         case .accessoryRectangular: PulseRectangular(s: s, date: entry.date)
         case .accessoryInline: PulseInline(s: s, date: entry.date)
-        default: PulseSmall(s: s, date: entry.date)
+        default: PulseSmall(s: s)
         }
     }
 }
 
 private struct PulseSmall: View {
     let s: WidgetSnapshot
-    let date: Date
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                WidgetHeader()
-                Spacer(minLength: 0)
-                StreakBadge(days: s.currentStreak(on: date))
-            }
-            Spacer(minLength: 4)
-            Text(percent(s.replyRate))
-                .font(.display(34))
-                .foregroundStyle(.ink)
-                .minimumScaleFactor(0.6)
-                .lineLimit(1)
-            Text("\(s.peopleReplied) of \(s.peopleMailed) wrote back")
-                .font(.caption2)
+            ReplyRate(s: s, size: 40)
+            Spacer(minLength: 10)
+            NorthernLights(days: s.recent(s.sent, days: 7))
+                .frame(maxHeight: 52)
+            Text("\(s.sentThisWeek) sent this week")
+                .font(.caption)
                 .foregroundStyle(.inkMuted)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-            Spacer(minLength: 6)
-            WeekSun(days: s.recent(s.sent, days: 7))
-                .frame(height: 34)
-            Text("\(s.sentThisWeek) sent this week")
-                .font(.caption2)
-                .foregroundStyle(.inkFaint)
-                .lineLimit(1)
-                .padding(.top, 3)
+                .padding(.top, 8)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -69,95 +55,32 @@ private struct PulseMedium: View {
     let date: Date
 
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 0) {
-                WidgetHeader()
-                Spacer(minLength: 6)
-                WeekSun(days: s.recent(s.sent, days: 7))
-                    .frame(height: 62)
-                Text("Today on the horizon")
-                    .font(.caption2)
-                    .foregroundStyle(.inkFaint)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .padding(.top, 4)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 24) {
+                ReplyRate(s: s, size: 44)
+                NorthernLights(days: s.recent(s.sent, days: 7))
             }
-            .frame(maxWidth: 120)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 12) {
-                    Stat(value: "\(s.sentThisWeek)", label: "sent")
-                    Stat(value: "\(s.repliesThisWeek)", label: "replies", tint: .olive)
-                    Stat(value: percent(s.replyRate), label: "wrote back")
-                }
-                Text("Last 7 days")
-                    .font(.caption2)
-                    .foregroundStyle(.inkFaint)
-                    .padding(.top, 2)
-                Spacer(minLength: 6)
-                VStack(alignment: .leading, spacing: 4) {
-                    if s.bounced > 0 { BounceLine(count: s.bounced) }
-                    NextSendLine(next: s.next, date: date)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Footer(s: s, date: date)
         }
     }
 }
 
-/// The large widget's top half, shared with the extra large one.
+/// The large widget's top half, shared with the extra large one: the lights
+/// over two weeks, and the week's figures.
 private struct PulseSummary: View {
     let s: WidgetSnapshot
     let date: Date
-    let savedAt: Date?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                WidgetHeader()
-                Spacer(minLength: 4)
-                if let savedAt {
-                    Text("Updated \(when(savedAt, from: date))")
-                        .font(.caption2)
-                        .foregroundStyle(.inkFaint)
-                        .lineLimit(1)
-                }
-            }
-            HStack(alignment: .bottom, spacing: 14) {
-                WeekSun(days: s.recent(s.sent, days: 7))
-                    .frame(width: 112, height: 54)
-                Spacer(minLength: 0)
-                VStack(alignment: .trailing, spacing: 0) {
-                    Text(percent(s.replyRate))
-                        .font(.display(34))
-                        .foregroundStyle(.ink)
-                        .minimumScaleFactor(0.6)
-                        .lineLimit(1)
-                    Text("\(s.peopleReplied) of \(s.peopleMailed) wrote back")
-                        .font(.caption)
-                        .foregroundStyle(.inkMuted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-            }
+        VStack(alignment: .leading, spacing: 14) {
+            NorthernLights(days: s.sent)
+                .frame(minHeight: 56)
             HStack(alignment: .top) {
-                Stat(value: "\(s.sentThisWeek)", label: "sent · 7 days")
+                Stat(value: percent(s.replyRate), label: "wrote back")
                 Spacer(minLength: 6)
-                Stat(value: "\(s.repliesThisWeek)", label: "replies", tint: .olive)
+                Stat(value: "\(s.sentThisWeek)", label: "sent this week")
                 Spacer(minLength: 6)
-                Stat(value: "\(s.currentStreak(on: date))", label: "day streak", tint: .kraft)
-                Spacer(minLength: 6)
-                Stat(value: "\(s.tracked)", label: "favourites")
-            }
-            VStack(spacing: 3) {
-                DayBars(sent: s.sent, replies: s.replies)
-                    .frame(height: 40)
-                HStack {
-                    Text("2 weeks ago")
-                    Spacer()
-                    Text("Today")
-                }
-                .font(.caption2)
-                .foregroundStyle(.inkFaint)
+                Stat(value: "\(s.currentStreak(on: date))", label: "day streak")
             }
         }
     }
@@ -166,21 +89,12 @@ private struct PulseSummary: View {
 private struct PulseLarge: View {
     let s: WidgetSnapshot
     let date: Date
-    let savedAt: Date?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PulseSummary(s: s, date: date, savedAt: savedAt)
-            Rectangle().fill(Color.hairline).frame(height: 1)
-            Link(destination: URL(string: "aurora://activity/replied")!) {
-                ReplyList(replies: Array(s.latestReplies.prefix(2)), date: date, spacing: 6, emptyNote: "No replies yet")
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: 8) {
-                NextSendLine(next: s.next, date: date)
-                Spacer(minLength: 0)
-                if s.bounced > 0 { BounceLine(count: s.bounced, compact: true) }
-            }
+        VStack(alignment: .leading, spacing: 14) {
+            PulseSummary(s: s, date: date)
+            RepliesLink(s: s, date: date, limit: 2)
+            Footer(s: s, date: date)
         }
     }
 }
@@ -188,21 +102,15 @@ private struct PulseLarge: View {
 private struct PulseExtraLarge: View {
     let s: WidgetSnapshot
     let date: Date
-    let savedAt: Date?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 20) {
-            VStack(alignment: .leading, spacing: 10) {
-                PulseSummary(s: s, date: date, savedAt: savedAt)
-                Spacer(minLength: 0)
-                if s.bounced > 0 { BounceLine(count: s.bounced) }
-                NextSendLine(next: s.next, date: date)
+        HStack(alignment: .top, spacing: 28) {
+            VStack(alignment: .leading, spacing: 16) {
+                PulseSummary(s: s, date: date)
+                Footer(s: s, date: date)
             }
-            Rectangle().fill(Color.hairline).frame(width: 1)
-            Link(destination: URL(string: "aurora://activity/replied")!) {
-                ReplyList(replies: Array(s.latestReplies.prefix(5)), date: date, emptyNote: "No replies yet")
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
+            RepliesLink(s: s, date: date, limit: 5)
+                .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 }
@@ -215,6 +123,7 @@ private struct PulseCircular: View {
             Image(systemName: "arrowshape.turn.up.left.fill")
         } currentValueLabel: {
             Text(percent(s.replyRate))
+                .fontDesign(.serif)
                 .minimumScaleFactor(0.5)
         }
         .gaugeStyle(.accessoryCircularCapacity)
@@ -228,32 +137,36 @@ private struct PulseRectangular: View {
     let date: Date
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Label("Aurora", systemImage: "sun.horizon.fill")
-                .font(.headline)
-                .widgetAccentable()
-            Text("\(s.repliesThisWeek) replies · \(s.sentThisWeek) sent")
-                .font(.caption)
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(s.repliesThisWeek) \(s.repliesThisWeek == 1 ? "reply" : "replies")")
+                    .font(.headline)
+                    .fontDesign(.serif)
+                    .widgetAccentable()
+                Text("\(s.sentThisWeek) sent")
+                Text(detail)
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            NorthernLights(days: s.recent(s.sent, days: 7))
+                .frame(width: 56)
         }
-        .lineLimit(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var detail: String {
         if let next = s.next {
             switch next.state {
             case .sending: return "Sending · \(next.mails) left"
-            case .paused: return "Queue paused · \(next.mails) waiting"
+            case .paused: return "Paused · \(next.mails) waiting"
             case .scheduled:
-                if let at = next.at, at > date { return "Next send \(sendTime(at, from: date))" }
-                return "Due now · \(next.mails) mails"
+                if let at = next.at, at > date { return "Sends \(sendTime(at, from: date))" }
+                return "Due now · \(next.mails)"
             }
         }
-        let streak = s.currentStreak(on: date)
-        return streak > 1 ? "\(streak)-day streak" : "\(percent(s.replyRate)) wrote back"
+        return "\(percent(s.replyRate)) wrote back"
     }
 }
 
@@ -263,9 +176,9 @@ private struct PulseInline: View {
 
     var body: some View {
         if let next = s.next, next.state == .scheduled, let at = next.at, at > date {
-            Label("Aurora sends \(sendTime(at, from: date))", systemImage: "sun.horizon.fill")
+            Label("Sends \(sendTime(at, from: date))", systemImage: "paperplane.fill")
         } else {
-            Label("\(s.repliesThisWeek) replies · \(percent(s.replyRate))", systemImage: "sun.horizon.fill")
+            Label("\(s.repliesThisWeek) replies · \(percent(s.replyRate))", systemImage: "arrowshape.turn.up.left.fill")
         }
     }
 }
@@ -300,55 +213,38 @@ private struct LatestReply: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                Image(systemName: "arrowshape.turn.up.left.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.olive)
-                    .widgetAccentable()
-                Text("REPLIED")
-                    .font(.caption2.weight(.bold))
-                    .tracking(1)
-                    .foregroundStyle(.olive)
-                    .widgetAccentable()
-                Spacer(minLength: 0)
-                if let reply = s.latestReplies.first {
+            if let reply = s.latestReplies.first {
+                HStack(alignment: .top) {
+                    Monogram(name: reply.name, size: 44)
+                    Spacer(minLength: 4)
                     Text(when(reply.at, from: date))
-                        .font(.caption2)
-                        .foregroundStyle(.inkFaint)
+                        .font(.caption)
+                        .foregroundStyle(.olive)
                         .lineLimit(1)
                 }
-            }
-            Spacer(minLength: 6)
-            if let reply = s.latestReplies.first {
-                Monogram(name: reply.name, size: 32)
+                Spacer(minLength: 8)
                 Text(reply.name)
-                    .font(.display(19))
+                    .font(.display(21))
                     .foregroundStyle(.ink)
                     .lineLimit(2)
                     .minimumScaleFactor(0.75)
                     .privacySensitive()
-                    .padding(.top, 6)
-                if !reply.company.isEmpty {
-                    Text(reply.company)
-                        .font(.caption)
-                        .foregroundStyle(.inkMuted)
-                        .lineLimit(1)
-                }
+                Text(reply.company.isEmpty ? "Replied" : reply.company)
+                    .font(.footnote)
+                    .foregroundStyle(.inkMuted)
+                    .lineLimit(1)
+                    .padding(.top, 2)
             } else {
+                Spacer(minLength: 0)
                 Text("No replies yet")
-                    .font(.display(19))
+                    .font(.display(21))
                     .foregroundStyle(.ink)
-                Text("\(s.peopleMailed) mailed so far")
-                    .font(.caption)
+                Text("\(s.peopleMailed) mailed")
+                    .font(.footnote)
                     .foregroundStyle(.inkMuted)
             }
-            Spacer(minLength: 6)
-            Text("\(s.repliesThisWeek) this week · \(s.peopleReplied) in all")
-                .font(.caption2)
-                .foregroundStyle(.inkFaint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 }
 
@@ -357,32 +253,36 @@ private struct RepliesList: View {
     let date: Date
     let limit: Int
 
+    private var isLarge: Bool { limit > 3 }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: limit > 3 ? 12 : 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Replies")
-                    .font(.display(18))
-                    .foregroundStyle(.ink)
-                Spacer(minLength: 4)
-                Text("\(s.peopleReplied) of \(s.peopleMailed) wrote back")
-                    .font(.caption2)
-                    .foregroundStyle(.inkMuted)
-                    .lineLimit(1)
-            }
-            ReplyList(replies: Array(s.latestReplies.prefix(limit)), date: date, showsTitle: false,
-                      spacing: limit > 3 ? 10 : 5, emptyNote: "No replies yet. \(s.peopleMailed) mailed so far.")
-            Spacer(minLength: 0)
-            if limit > 3 {
-                Rectangle().fill(Color.hairline).frame(height: 1)
-                HStack(alignment: .bottom, spacing: 16) {
-                    Stat(value: "\(s.repliesThisWeek)", label: "this week", tint: .olive)
-                    Stat(value: percent(s.replyRate), label: "wrote back")
-                    Spacer(minLength: 0)
-                    WeekSun(days: s.recent(s.sent, days: 7))
-                        .frame(width: 72, height: 36)
+        VStack(alignment: .leading, spacing: isLarge ? 14 : 8) {
+            if isLarge {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Replies")
+                        .font(.display(24))
+                        .foregroundStyle(.ink)
+                    Spacer(minLength: 4)
+                    Text("\(percent(s.replyRate)) wrote back")
+                        .font(.footnote)
+                        .foregroundStyle(.inkMuted)
+                        .lineLimit(1)
                 }
             }
+            if isLarge {
+                // Fewer at larger text, rather than one cut off.
+                ViewThatFits(in: .vertical) {
+                    ForEach(0..<3) { fewer in list(limit - fewer) }
+                }
+            } else {
+                list(limit)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isLarge ? .topLeading : .leading)
+    }
+
+    private func list(_ count: Int) -> some View {
+        ReplyList(replies: Array(s.latestReplies.prefix(count)), date: date, markSize: isLarge ? 34 : 30)
     }
 }
 
@@ -393,20 +293,22 @@ private struct RepliesRectangular: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             if let reply = s.latestReplies.first {
-                Label(reply.name, systemImage: "arrowshape.turn.up.left.fill")
+                Text(reply.name)
                     .font(.headline)
+                    .fontDesign(.serif)
                     .widgetAccentable()
                     .privacySensitive()
                 Text(reply.company.isEmpty ? "Replied" : reply.company)
                     .font(.caption)
-                Text("\(when(reply.at, from: date)) · \(s.repliesThisWeek) this week")
+                Text("Replied \(when(reply.at, from: date))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                Label("No replies yet", systemImage: "arrowshape.turn.up.left")
+                Text("No replies yet")
                     .font(.headline)
+                    .fontDesign(.serif)
                     .widgetAccentable()
-                Text("\(s.peopleMailed) mailed so far")
+                Text("\(s.peopleMailed) mailed")
                     .font(.caption)
             }
         }
@@ -417,233 +319,181 @@ private struct RepliesRectangular: View {
 
 // MARK: - Pieces
 
-/// The ground every Home Screen widget sits on: the app's black, with the
-/// sun's glow low on the horizon.
-struct WidgetGround: View {
-    var body: some View {
-        ZStack {
-            Color.paper
-            RadialGradient(colors: [Color.clay.opacity(0.09), .clear],
-                           center: .bottom, startRadius: 0, endRadius: 180)
-        }
-    }
-}
-
-/// The mark and the name.
-private struct WidgetHeader: View {
-    var body: some View {
-        HStack(spacing: 4) {
-            AuroraMark(ink: .ink, lights: AuroraMark.aurora)
-                .frame(width: 18, height: 18)
-            Text("AURORA")
-                .font(.caption2.weight(.bold))
-                .tracking(1.2)
-                .foregroundStyle(.clay)
-                .widgetAccentable()
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Aurora")
-    }
-}
-
-/// The last seven days as a seventies sunset: a half sun on the horizon cut
-/// into one band a day, the oldest at the top and today on the horizon. A
-/// band is as bright as that day was busy; a day with nothing sent is a
-/// ghost of one.
-struct WeekSun: View {
+/// The mail sent each day as the northern lights: a ray a day, taller the
+/// busier it was, in the colours that cross the launch screen. A day with
+/// nothing sent is an ember on the horizon.
+struct NorthernLights: View {
     /// Mails sent each day, oldest first.
     let days: [Int]
+    /// Room around the rays for their glow.
+    private static let glow: CGFloat = 20
 
     var body: some View {
-        Canvas { context, size in
+        Canvas { context, canvas in
             let count = days.count
             guard count > 0 else { return }
-            let radius = min(size.width / 2, size.height - 1)
-            let center = CGPoint(x: size.width / 2, y: size.height - 1)
-            var disc = Path()
-            disc.addArc(center: center, radius: radius, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
-            disc.closeSubpath()
-
-            // The slits between bands widen toward the horizon, as on the mark.
-            let gaps = (0..<(count - 1)).map { radius * (0.016 + 0.01 * Double($0)) }
-            let band = (radius - gaps.reduce(0, +)) / Double(count)
-            let peak = Double(max(days.max() ?? 0, 1))
-            var sun = context
-            sun.clip(to: disc)
-            var top = center.y - radius
-            for (i, sent) in days.enumerated() {
-                let colour = Palette.stripes[min(i * Palette.stripes.count / count, Palette.stripes.count - 1)]
-                let opacity = sent == 0 ? 0.14 : 0.42 + 0.58 * Double(sent) / peak
-                sun.fill(Path(CGRect(x: center.x - radius, y: top, width: radius * 2, height: band)),
-                         with: .color(colour.opacity(opacity)))
-                top += band + (i < gaps.count ? gaps[i] : 0)
+            context.translateBy(x: Self.glow, y: Self.glow)
+            let size = CGSize(width: canvas.width - 2 * Self.glow, height: canvas.height - 2 * Self.glow)
+            let slot = size.width / CGFloat(count)
+            let width = min(slot * 0.56, 14)
+            let peak = CGFloat(max(days.max() ?? 0, 1))
+            let rays = days.enumerated().map { i, sent in
+                // Square root, so one huge day doesn't flatten the rest.
+                let height = sent == 0 ? 4 : max(width, size.height * (CGFloat(sent) / peak).squareRoot())
+                let rect = CGRect(x: slot * (CGFloat(i) + 0.5) - width / 2, y: size.height - height,
+                                  width: width, height: height)
+                return (path: Path(roundedRect: rect, cornerRadius: min(width, height) / 2), rect: rect,
+                        colour: Self.colour(at: count == 1 ? 0 : Double(i) / Double(count - 1)), isLit: sent > 0)
             }
-
-            var horizon = Path()
-            horizon.move(to: CGPoint(x: 0, y: center.y))
-            horizon.addLine(to: CGPoint(x: size.width, y: center.y))
-            context.stroke(horizon, with: .color(Palette.inkFaint), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+            context.drawLayer { glow in
+                glow.addFilter(.blur(radius: width * 0.9))
+                for ray in rays where ray.isLit { glow.fill(ray.path, with: .color(ray.colour.opacity(0.55))) }
+            }
+            for ray in rays {
+                guard ray.isLit else {
+                    context.fill(ray.path, with: .color(ray.colour.opacity(0.35)))
+                    continue
+                }
+                context.fill(ray.path, with: .linearGradient(
+                    Gradient(colors: [ray.colour, ray.colour.opacity(0.35)]),
+                    startPoint: CGPoint(x: 0, y: ray.rect.minY), endPoint: CGPoint(x: 0, y: ray.rect.maxY)))
+            }
         }
+        .padding(-Self.glow)
         .widgetAccentable()
         .accessibilityElement()
-        .accessibilityLabel("Mail sent over the last 7 days: \(days.map(String.init).joined(separator: ", ")), today last")
+        .accessibilityLabel("Mail sent over the last \(days.count) days: \(days.map(String.init).joined(separator: ", ")), today last")
+    }
+
+    /// Along the lights: green, through violet, to clay.
+    private static func colour(at share: Double) -> Color {
+        let lights = AuroraMark.aurora
+        let place = share * Double(lights.count - 1)
+        let i = min(Int(place), lights.count - 2)
+        return lights[i].mix(with: lights[i + 1], by: place - Double(i))
     }
 }
 
-/// Two weeks of sends as bars, with a bead over each
-/// day for every reply that came in on it.
-private struct DayBars: View {
-    let sent: [Int]
-    let replies: [Int]
+/// "17%" over "wrote back", in the app's large serif.
+private struct ReplyRate: View {
+    let s: WidgetSnapshot
+    let size: CGFloat
 
     var body: some View {
-        Canvas { context, size in
-            let count = sent.count
-            guard count > 0 else { return }
-            let beadRoom: CGFloat = 12
-            let gap: CGFloat = 4
-            let width = (size.width - gap * CGFloat(count - 1)) / CGFloat(count)
-            let peak = CGFloat(max(sent.max() ?? 0, 1))
-            let barRoom = size.height - beadRoom
-            let fill = GraphicsContext.Shading.color(Palette.clay)
-            for i in 0..<count {
-                let x = CGFloat(i) * (width + gap)
-                let height = sent[i] == 0 ? 2 : max(4, barRoom * CGFloat(sent[i]) / peak)
-                let bar = Path(roundedRect: CGRect(x: x, y: size.height - height, width: width, height: height),
-                               cornerRadius: min(width / 2, 3))
-                if sent[i] == 0 {
-                    context.fill(bar, with: .color(Palette.hairline))
-                } else {
-                    context.fill(bar, with: fill)
-                }
-                // A bead per reply, up to three, stacked over the bar.
-                let beads = min(replies[safe: i] ?? 0, 3)
-                let bead = min(width, 5)
-                for k in 0..<beads {
-                    let y = size.height - height - 3 - bead - CGFloat(k) * (bead + 1.5)
-                    context.fill(Path(ellipseIn: CGRect(x: x + (width - bead) / 2, y: max(y, 0), width: bead, height: bead)),
-                                 with: .color(Palette.olive))
-                }
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            Text(percent(s.replyRate))
+                .font(.display(size))
+                .foregroundStyle(.ink)
+            Text("wrote back")
+                .font(.footnote)
+                .foregroundStyle(.inkMuted)
         }
-        .widgetAccentable()
-        .accessibilityElement()
-        .accessibilityLabel("Mail sent each day for two weeks, \(sent.reduce(0, +)) in all, with \(replies.reduce(0, +)) replies")
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// What the queue does next, and any bounces to see to.
+private struct Footer: View {
+    let s: WidgetSnapshot
+    let date: Date
+
+    var body: some View {
+        HStack(spacing: 8) {
+            NextSendLine(next: s.next, date: date)
+            Spacer(minLength: 0)
+            if s.bounced > 0 { BounceLine(count: s.bounced) }
+        }
     }
 }
 
 private struct Stat: View {
     let value: String
     let label: String
-    var tint: Color = .ink
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(value)
-                .font(.display(22))
-                .foregroundStyle(tint)
+                .font(.display(26))
+                .foregroundStyle(.ink)
                 .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
             Text(label)
-                .font(.caption2)
+                .font(.caption)
                 .foregroundStyle(.inkMuted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
         .accessibilityElement(children: .combine)
     }
 }
 
-private struct StreakBadge: View {
-    let days: Int
+/// The latest replies, opening Activity's.
+private struct RepliesLink: View {
+    let s: WidgetSnapshot
+    let date: Date
+    let limit: Int
 
     var body: some View {
-        if days > 1 {
-            HStack(spacing: 2) {
-                Image(systemName: "flame.fill")
-                Text("\(days)")
-                    .monospacedDigit()
-            }
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(.kraft)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(days)-day streak")
+        Link(destination: URL(string: "aurora://activity/replied")!) {
+            ReplyList(replies: Array(s.latestReplies.prefix(limit)), date: date, markSize: 34)
         }
     }
 }
 
+/// People who wrote back, a line each, as the app's lists set one.
 private struct ReplyList: View {
     let replies: [WidgetSnapshot.Reply]
     let date: Date
-    var showsTitle = true
-    var spacing: CGFloat = 8
-    let emptyNote: String
+    let markSize: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            if showsTitle {
-                Text("LATEST REPLIES")
-                    .font(.caption2.weight(.bold))
-                    .tracking(1)
-                    .foregroundStyle(.olive)
-            }
-            if replies.isEmpty {
-                Text(emptyNote)
-                    .font(.caption)
-                    .foregroundStyle(.inkMuted)
-            }
+        if replies.isEmpty {
+            Text("No replies yet")
+                .font(.display(18))
+                .foregroundStyle(.inkMuted)
+        }
+        VStack(alignment: .leading, spacing: markSize * 0.4) {
             ForEach(replies) { reply in
-                ReplyRow(reply: reply, date: date)
-            }
-        }
-    }
-}
-
-private struct ReplyRow: View {
-    let reply: WidgetSnapshot.Reply
-    let date: Date
-
-    var body: some View {
-        HStack(spacing: 9) {
-            Monogram(name: reply.name, size: 26)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(reply.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.ink)
-                    .privacySensitive()
-                if !reply.company.isEmpty {
-                    Text(reply.company)
+                HStack(spacing: 12) {
+                    Monogram(name: reply.name, size: markSize)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(reply.name)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.ink)
+                            .privacySensitive()
+                        if !reply.company.isEmpty {
+                            Text(reply.company)
+                                .font(.caption)
+                                .foregroundStyle(.inkMuted)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Text(when(reply.at, from: date))
                         .font(.caption)
-                        .foregroundStyle(.inkMuted)
+                        .foregroundStyle(.inkFaint)
                 }
-            }
-            .lineLimit(1)
-            Spacer(minLength: 4)
-            Text(when(reply.at, from: date))
-                .font(.caption2)
-                .foregroundStyle(.olive)
                 .lineLimit(1)
+                .accessibilityElement(children: .combine)
+            }
         }
-        .accessibilityElement(children: .combine)
     }
 }
 
-/// A person who replied, as the app marks people: their letter on a circle that
-/// glows its colour onto the black.
+/// A person, as the app marks people: their letter on a circle that glows
+/// its colour onto the black.
 private struct Monogram: View {
     let name: String
     let size: CGFloat
 
     var body: some View {
-        Text(String(name.first ?? "?").uppercased())
-            .font(.display(size * 0.42))
-            .foregroundStyle(.ink)
-            .frame(width: size, height: size)
-            .background { Circle().fill(Color.olive.opacity(0.4)) }
-            .background { Circle().fill(Color.olive).blur(radius: size * 0.24).opacity(0.45) }
-            .privacySensitive()
-            .accessibilityHidden(true)
+        HaloTile(tint: .monogram(for: name), size: size, isRound: true) {
+            Text(String(name.first ?? "?").uppercased())
+                .font(.display(size * 0.4))
+                .foregroundStyle(.ink)
+        }
+        .privacySensitive()
+        .accessibilityHidden(true)
     }
 }
 
@@ -662,7 +512,7 @@ private struct NextSendLine: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .font(.caption)
+            .font(.footnote)
         }
     }
 
@@ -676,7 +526,7 @@ private struct NextSendLine: View {
     }
 
     private var text: String {
-        guard let next else { return "Nothing waiting to send" }
+        guard let next else { return "Nothing waiting" }
         let mails = next.mails == 1 ? "1 mail" : "\(next.mails) mails"
         switch next.state {
         case .sending: return "Sending · \(next.mails) left"
@@ -690,15 +540,11 @@ private struct NextSendLine: View {
 
 private struct BounceLine: View {
     let count: Int
-    /// Just the count, beside the next send.
-    var compact = false
-
     var body: some View {
         Link(destination: URL(string: "aurora://activity/bounced")!) {
-            Label(compact ? "\(count) bounced" : count == 1 ? "1 address bounced" : "\(count) addresses bounced",
-                  systemImage: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(.danger)
+            Label("\(count) bounced", systemImage: "arrow.uturn.backward")
+                .font(.footnote)
+                .foregroundStyle(.kraft)
                 .lineLimit(1)
                 .fixedSize()
         }
@@ -712,14 +558,14 @@ private struct SignedOutView: View {
     var body: some View {
         switch family {
         case .accessoryInline:
-            Label("Open Aurora", systemImage: "sun.horizon.fill")
+            Label("Open Aurora", systemImage: "paperplane.fill")
         case .accessoryCircular:
-            Image(systemName: "sun.horizon.fill")
+            Image(systemName: "paperplane.fill")
                 .font(.title2)
                 .widgetAccentable()
         case .accessoryRectangular:
             VStack(alignment: .leading) {
-                Label("Aurora", systemImage: "sun.horizon.fill")
+                Label("Aurora", systemImage: "paperplane.fill")
                     .font(.headline)
                     .widgetAccentable()
                 Text("Open Aurora to sign in")
@@ -731,9 +577,9 @@ private struct SignedOutView: View {
                 AuroraMark(ink: .ink, lights: AuroraMark.aurora)
                     .frame(width: 44, height: 44)
                 Spacer(minLength: 0)
-                Text("Open Aurora to see your week here.")
-                    .font(.subheadline)
-                    .foregroundStyle(.inkMuted)
+                Text("Open Aurora")
+                    .font(.display(20))
+                    .foregroundStyle(.ink)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -765,8 +611,4 @@ private func sendTime(_ moment: Date, from now: Date) -> String {
     Calendar.current.isDate(moment, inSameDayAs: now)
         ? moment.formatted(date: .omitted, time: .shortened)
         : moment.formatted(.dateTime.weekday(.abbreviated).hour().minute())
-}
-
-private extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
