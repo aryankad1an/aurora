@@ -379,6 +379,7 @@ struct SendMailView: View {
             LetterCard(letter: longest, face: batch.face(of: longest), onEdit: {}) {
                 EmptyView()
             }
+            .frame(minWidth: deckMinCard)
             .padding(.leading, Theme.Space.gutter)
             .padding(.trailing, Theme.Space.gutter + (letters.count > 1 ? deckPeek : 0))
             .fixedSize(horizontal: false, vertical: true)
@@ -745,6 +746,8 @@ struct SendMailView: View {
 /// How much of the next letter peeks in from the edge, so a batch reads as a
 /// stack to swipe rather than one mail.
 private let deckPeek: CGFloat = 18
+/// A card is never laid out narrower, whatever a first pass offers.
+private let deckMinCard: CGFloat = 260
 
 /// Which letter the deck is showing. An observable object rather than `@State`
 /// on the compose screen: it changes on every swipe, and only the few views
@@ -770,7 +773,7 @@ private struct DeckScroller<Card: View>: View {
                     card(letter)
                         .containerRelativeFrame(.horizontal) { width, _ in
                             // The width left inside the margins.
-                            width - (letters.count > 1 ? deckPeek : 0)
+                            max(deckMinCard, width - (letters.count > 1 ? deckPeek : 0))
                         }
                         .id(letter.id)
                 }
@@ -960,7 +963,10 @@ private struct LetterCard<MenuItems: View>: View {
                              action: "Add Name", onTap: onAddName)
             }
         }
-        .frame(minHeight: minHeight, maxHeight: .infinity, alignment: .top)
+        // Never taller than its own words ask for. Filling the deck instead, a
+        // pass at a sliver of the width, where a letter wraps to thousands of
+        // points, left every card drawn that tall: a gigabyte of rims.
+        .frame(minHeight: minHeight, alignment: .top)
         .panelAccented(face.missing.isEmpty && face.writtenFor == nil ? nil : Color.kraft,
                        radius: Theme.Radius.hero)
     }
