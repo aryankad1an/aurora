@@ -152,17 +152,34 @@ struct AppTabs: View {
 
 /// Slides from one tab to another the way they're laid along the bar, running
 /// through the ones between, with a smear as long as the movement is fast.
+/// The title bar stays where it is: the titles cross, and the glass its
+/// buttons are on flows from one tab's into the next's.
 ///
 /// What moves is pictures, kept from the last time each tab was on screen:
 /// only the tab arrived at is live, under its own picture until it has landed.
 enum TabSlide {
-    private static var pictures: [AppTab: UIView] = [:]
+    /// A tab as it was last seen.
+    private struct Page {
+        let picture: UIView
+        /// The same again, for its title bar: a view can only be in one place.
+        let top: UIView
+        let bar: Bar
+    }
+
+    /// Where a tab's title bar ends, and the glass in it.
+    private struct Bar {
+        var bottom: CGFloat = 0
+        var pills: [(frame: CGRect, picture: UIView)] = []
+    }
+
+    private static var kept: [AppTab: Page] = [:]
     private static weak var running: UIView?
 
     /// Call as the tab changes, before the change has been drawn.
     static func slide(from old: AppTab, to new: AppTab) {
         let interrupted = running != nil
-        running?.removeFromSuperview()
+        let last = running
+        defer { last?.removeFromSuperview() }
         guard old != new, !UIAccessibility.isReduceMotionEnabled,
               let from = AppTab.allCases.firstIndex(of: old), let to = AppTab.allCases.firstIndex(of: new),
               let tabs, tabs.presentedViewController == nil, let window = tabs.view.window,
@@ -172,35 +189,45 @@ enum TabSlide {
         // The old tab is out of the app by now, though it's still what's on
         // screen. The picture stops short of the bar and the shelf, which
         // stay put.
-        guard let leaving = window.resizableSnapshotView(from: area, afterScreenUpdates: false,
-                                                         withCapInsets: .zero) else { return }
-        leaving.frame = area
-        let between = pictures
+        guard let leaving = page(at: from, of: tabs, seenIn: window, area: area) else { return }
+        let others = kept
         // Caught half way through a slide, it's a picture of two tabs.
-        if !interrupted { pictures[old] = leaving }
+        if !interrupted { kept[old] = leaving }
+        let arriving = others[new].flatMap { $0.picture.bounds.width == area.width ? $0 : nil }
 
+        let stage = UIView(frame: tabs.view.bounds)
+        stage.isUserInteractionEnabled = false
         let travel = CGFloat(to - from) * area.width
-        let blur = ExposureView(frame: tabs.view.bounds)
-        blur.isUserInteractionEnabled = false
+        let length = PageMotion.length(abs(to - from))
+        let bars = cross(leaving, arriving, width: area.width, in: stage, over: length)
+
+        let blur = ExposureView(frame: stage.bounds)
         blur.expose()
+        stage.insertSubview(blur, at: 1)
         let strip = UIView(frame: blur.bounds)
         blur.addSubview(strip)
         for index in min(from, to)...max(from, to) {
-            guard let picture = index == from ? leaving : between[AppTab.allCases[index]],
-                  picture.bounds.width == area.width else { continue }
-            picture.layer.removeAllAnimations()
-            picture.frame.origin = CGPoint(x: CGFloat(index - from) * area.width, y: 0)
-            strip.addSubview(picture)
-            if index == to { picture.layer.add(reveal(over: abs(to - from)), forKey: "reveal") }
+            guard let page = index == from ? leaving : others[AppTab.allCases[index]],
+                  page.picture.bounds.width == area.width else { continue }
+            // All of it but its title bar, which doesn't move.
+            let box = UIView(frame: CGRect(x: CGFloat(index - from) * area.width, y: page.bar.bottom,
+                                           width: area.width, height: area.height - page.bar.bottom))
+            box.clipsToBounds = true
+            page.picture.frame.origin = CGPoint(x: 0, y: -page.bar.bottom)
+            box.addSubview(page.picture)
+            strip.addSubview(box)
+            if index == to { box.layer.add(reveal(over: abs(to - from)), forKey: "reveal") }
         }
-        tabs.view.insertSubview(blur, aboveSubview: pages)
-        running = blur
+        tabs.view.insertSubview(stage, aboveSubview: pages)
+        running = stage
 
         strip.layer.transform = CATransform3DMakeTranslation(-travel, 0, 0)
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { blur.removeFromSuperview() }
         strip.layer.add(PageMotion.slide(from: 0, to: -travel, over: abs(to - from)), forKey: "slide")
-        CATransaction.commit()
+        UIView.animate(withDuration: 0.15, delay: PageMotion.landing(abs(to - from)), options: .curveEaseInOut) {
+            for bar in bars { bar.alpha = 0 }
+        } completion: { _ in
+            stage.removeFromSuperview()
+        }
 
         // A tap has the new tab in place already. Otherwise it comes in a
         // moment, behind the pictures.
@@ -208,10 +235,106 @@ enum TabSlide {
         DispatchQueue.main.async { _ = enter(at: to, of: tabs, from: travel) }
     }
 
+    /// Crosses from one title bar to the other, in place. Gives back what it
+    /// put up, to take down once the tab is in.
+    private static func cross(_ old: Page, _ new: Page?, width: CGFloat,
+                              in stage: UIView, over length: TimeInterval) -> [UIView] {
+        let cover = UIView(frame: stage.bounds)
+        stage.addSubview(cover)
+        for page in [new, old].compactMap(\.self) {
+            let box = UIView(frame: CGRect(x: 0, y: 0, width: width, height: page.bar.bottom))
+            box.clipsToBounds = true
+            cover.addSubview(box)
+            page.top.layer.removeAllAnimations()
+            page.top.alpha = 1
+            page.top.frame.origin = .zero
+            box.addSubview(page.top)
+            // Its glass is drawn over it, moving.
+            for patch in page.top.subviews where patch is GlassPatch { patch.removeFromSuperview() }
+            guard new != nil else { continue }
+            for pill in page.bar.pills {
+                let patch = GlassPatch(frame: pill.frame.insetBy(dx: -3, dy: -3))
+                patch.backgroundColor = UIColor(Color.paper)
+                page.top.addSubview(patch)
+            }
+        }
+        UIView.animate(withDuration: length * 0.6, delay: 0, options: .curveEaseInOut) { old.top.alpha = 0 }
+
+        // Not been to yet: nothing is known of its buttons.
+        guard let new else { return [cover] }
+        var put = [cover]
+        for leading in [true, false] {
+            func side(_ page: Page) -> [(frame: CGRect, picture: UIView)] {
+                page.bar.pills.filter { ($0.frame.midX < width / 2) == leading }
+            }
+            let (was, will) = (side(old), side(new))
+            for index in 0..<max(was.count, will.count) {
+                let pill = flow(from: was.indices.contains(index) ? was[index] : nil,
+                                to: will.indices.contains(index) ? will[index] : nil, over: length)
+                stage.addSubview(pill)
+                put.append(pill)
+            }
+        }
+        return put
+    }
+
+    /// A piece of glass taking another's shape, its symbols dissolving into
+    /// the other's. With only one of them, it forms or melts away.
+    private static func flow(from old: (frame: CGRect, picture: UIView)?, to new: (frame: CGRect, picture: UIView)?,
+                             over length: TimeInterval) -> UIView {
+        let start = old?.frame ?? new?.frame ?? .zero, end = new?.frame ?? start
+        let glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+        glass.overrideUserInterfaceStyle = .dark
+        glass.frame = start
+        glass.cornerConfiguration = .capsule()
+        glass.clipsToBounds = true
+        let small = CGAffineTransform(scaleX: 0.6, y: 0.6)
+        func place(_ view: UIView?, _ pill: CGRect, in box: CGRect) {
+            view?.center = CGPoint(x: box.width / 2, y: box.height / 2)
+            view?.bounds.size = pill.size
+        }
+        for view in [old?.picture, new?.picture].compactMap(\.self) {
+            view.transform = .identity
+            view.alpha = 1
+            view.layer.removeAllAnimations()
+            view.clipsToBounds = true
+            view.layer.cornerRadius = view.bounds.height / 2
+            glass.contentView.addSubview(view)
+        }
+        if let old { place(old.picture, old.frame, in: start) }
+        if let new {
+            place(new.picture, new.frame, in: start)
+            new.picture.alpha = 0
+            new.picture.transform = small
+        }
+        if old == nil {
+            glass.transform = small
+            glass.alpha = 0
+        }
+        UIView.animate(springDuration: length, bounce: 0.3) {
+            glass.bounds.size = end.size
+            glass.center = CGPoint(x: end.midX, y: end.midY)
+            if let old { place(old.picture, old.frame, in: end) }
+            if let new { place(new.picture, new.frame, in: end) }
+            new?.picture.transform = .identity
+            old?.picture.transform = small
+            glass.transform = new == nil ? small : .identity
+        }
+        UIView.animate(withDuration: length * 0.5) {
+            old?.picture.alpha = 0
+            glass.alpha = new == nil ? 0 : 1
+        }
+        UIView.animate(withDuration: length * 0.5, delay: length * 0.25) { new?.picture.alpha = 1 }
+        return glass
+    }
+
+    /// Hides the buttons in a picture of a title bar.
+    private final class GlassPatch: UIView {}
+
     /// Draws the tabs not opened yet, out of sight, so there's a picture of
     /// each to run past (and the first visit to one doesn't wait on it).
     static func prepare() async {
-        for (index, tab) in AppTab.allCases.enumerated() where pictures[tab] == nil {
+        for (index, tab) in AppTab.allCases.enumerated() where kept[tab] == nil {
             guard let tabs, tabs.view.window != nil, tabs.tabs.indices.contains(index),
                   let page = tabs.tabs[index].viewController, page.viewIfLoaded?.window == nil else { continue }
             page.view.frame = tabs.view.bounds
@@ -222,11 +345,18 @@ enum TabSlide {
             page.endAppearanceTransition()
             try? await Task.sleep(for: .seconds(0.4))
             guard page.view.superview === tabs.view else { continue }
-            if pictures[tab] == nil, !Task.isCancelled {
-                let area = pageArea(of: tabs)
-                pictures[tab] = page.view.resizableSnapshotView(from: area, afterScreenUpdates: false,
-                                                                withCapInsets: .zero)
-                pictures[tab]?.frame = area
+            // Not having been seen, it can be resting part way down, its title
+            // put away: pulled past the top, the title comes out again.
+            for past in [100.0, 0] {
+                for scroll in scrolls(in: page.view) {
+                    scroll.contentOffset.y = -scroll.adjustedContentInset.top - past
+                }
+                page.view.layoutIfNeeded()
+                try? await Task.sleep(for: .seconds(0.1))
+            }
+            guard page.view.superview === tabs.view else { continue }
+            if kept[tab] == nil, !Task.isCancelled {
+                kept[tab] = Self.page(at: index, of: tabs, seenIn: page.view, area: pageArea(of: tabs))
             }
             page.beginAppearanceTransition(false, animated: false)
             page.view.removeFromSuperview()
@@ -235,8 +365,55 @@ enum TabSlide {
         }
     }
 
+    /// The lists in a tab that scroll down.
+    private static func scrolls(in view: UIView) -> [UIScrollView] {
+        if let scroll = view as? UIScrollView, scroll.contentSize.width <= scroll.bounds.width { return [scroll] }
+        return view.subviews.flatMap { scrolls(in: $0) }
+    }
+
+    /// Pictures of a tab, as it looks in `view`.
+    private static func page(at index: Int, of tabs: UITabBarController, seenIn view: UIView, area: CGRect) -> Page? {
+        func picture(_ rect: CGRect) -> UIView? {
+            view.resizableSnapshotView(from: rect, afterScreenUpdates: false, withCapInsets: .zero)
+        }
+        guard let whole = picture(area), let top = picture(area) else { return nil }
+        whole.frame = area
+        top.frame = area
+        var bar = Bar()
+        if tabs.tabs.indices.contains(index), let controller = tabs.tabs[index].viewController,
+           let root = controller.viewIfLoaded, let navigation = navigation(in: controller),
+           !navigation.isNavigationBarHidden {
+            let view = navigation.navigationBar
+            bar.bottom = view.convert(view.bounds, to: root).maxY
+            bar.pills = glass(in: view).compactMap { pill in
+                let frame = pill.convert(pill.bounds, to: root)
+                return picture(frame).map { (frame, $0) }
+            }
+            .sorted { $0.0.minX < $1.0.minX }
+        }
+        return Page(picture: whole, top: top, bar: bar)
+    }
+
+    private static func navigation(in controller: UIViewController) -> UINavigationController? {
+        if let navigation = controller as? UINavigationController { return navigation }
+        for child in controller.children {
+            if let navigation = navigation(in: child) { return navigation }
+        }
+        return nil
+    }
+
+    /// The glass a title bar's buttons are on. Should the system come to call
+    /// it something else, the bars simply cross.
+    private static func glass(in view: UIView) -> [UIView] {
+        if view is UISearchBar { return [] }
+        if String(describing: type(of: view)).contains("GlassInteractionView") {
+            return view.bounds.height >= 30 ? [view] : []
+        }
+        return view.subviews.filter { !$0.isHidden && $0.alpha > 0.1 }.flatMap { glass(in: $0) }
+    }
+
     /// Signed out: nothing of the last account's is kept.
-    static func forget() { pictures = [:] }
+    static func forget() { kept = [:] }
 
     private static func pageArea(of tabs: UITabBarController) -> CGRect {
         let shelf = tabs.tabs.map { $0.viewController?.viewIfLoaded?.safeAreaInsets.bottom ?? 0 }.max() ?? 0

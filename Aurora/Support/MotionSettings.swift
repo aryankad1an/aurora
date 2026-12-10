@@ -116,6 +116,11 @@ enum PageMotion {
         (0.4 + 0.12 * Double(max(pages, 1) - 1)) / MotionSettings.shared.speed
     }
 
+    /// When it's as good as there: a spring takes a while over its last point.
+    static func landing(_ pages: Int) -> TimeInterval {
+        length(pages) * (MotionSettings.shared.bezier == nil ? 1.5 : 1)
+    }
+
     static func slide(from start: CGFloat, to end: CGFloat, over pages: Int) -> CAAnimation {
         let slide: CABasicAnimation
         if let curve = MotionSettings.shared.bezier {
