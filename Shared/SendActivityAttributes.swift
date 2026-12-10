@@ -10,18 +10,6 @@ import Foundation
 /// per batch, so a long send is one thing on the Lock Screen that keeps
 /// counting, not a pile of finished ones.
 nonisolated struct SendActivityAttributes: ActivityAttributes {
-    /// The app's colours. The extension can't read the app's palette, so they
-    /// travel with the activity.
-    var accent: RGB
-    var reply: RGB
-    var attention: RGB
-
-    struct RGB: Codable, Hashable {
-        var red: Double
-        var green: Double
-        var blue: Double
-    }
-
     struct ContentState: Codable, Hashable {
         enum Phase: String, Codable {
             /// A mail is on its way.

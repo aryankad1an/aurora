@@ -26,9 +26,8 @@ import UIKit
 /// reaching the next mail's share.
 ///
 /// iOS shows the task in a Live Activity of its own, which the app can't hide
-/// or restyle — only title. While it's up, `SendLiveActivity` keeps out of the
-/// way, so the run is one card on the Lock Screen; the titles here say what
-/// that one would have, the bounce check and how the run ended included.
+/// or restyle — only title. `SendLiveActivity`'s, in the app's look, is up
+/// beside it.
 @MainActor
 final class SendBackgroundTask {
     static let shared = SendBackgroundTask()

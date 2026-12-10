@@ -6,11 +6,6 @@ import Foundation
 /// Dynamic Island): which step the check is on and how far through, then what
 /// it found.
 nonisolated struct CheckActivityAttributes: ActivityAttributes {
-    /// The app's colours, which the extension can't read for itself.
-    var accent: SendActivityAttributes.RGB
-    var reply: SendActivityAttributes.RGB
-    var attention: SendActivityAttributes.RGB
-
     struct ContentState: Codable, Hashable {
         enum Phase: String, Codable {
             case checking

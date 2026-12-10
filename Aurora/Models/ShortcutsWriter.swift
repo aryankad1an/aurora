@@ -174,7 +174,7 @@ final class ShortcutsWriter {
         for leftover in Activity<WritingActivityAttributes>.activities {
             Task { await leftover.end(nil, dismissalPolicy: .immediate) }
         }
-        let attributes = WritingActivityAttributes(accent: SendLiveActivity.rgb(Palette.clay))
+        let attributes = WritingActivityAttributes()
         let state = WritingActivityAttributes.ContentState(request: title, startedAt: .now)
         // Stale once Aurora has stopped waiting: with the app suspended behind
         // Shortcuts, nothing else would end it.
