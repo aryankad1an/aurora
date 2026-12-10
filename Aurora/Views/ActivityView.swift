@@ -63,6 +63,8 @@ struct ActivityView: View {
     /// How many entries are built. The feed is attached 50 at a time: the next
     /// page when the end of the current one scrolls into view.
     @State private var limit = 50
+    /// The switcher goes down with the search field over it.
+    @State private var pull = ListPull()
 
     var body: some View {
         NavigationStack {
@@ -184,18 +186,21 @@ struct ActivityView: View {
         .animation(.smooth(duration: 0.35).paced, value: query)
         // Not a `safeAreaBar`: that blurs the rows passing under it, frame by
         // frame, where the switcher's own black hides them already.
-        .safeAreaInset(edge: .top, spacing: 0) { switcher }
+        .safeAreaInset(edge: .top, spacing: 0) { switcher.modifier(FollowsPull(pull: pull)) }
         // A pull here means "is there anything new?", and the answer to that lives
         // in Gmail, not in the database.
         .refreshable { await checkForReplies() }
         // A new filter is a new feed: back to its first page.
-        .onChange(of: shown) { limit = 50 }
+        .onChange(of: shown) {
+            limit = 50
+            pull.distance = 0
+        }
         .onChange(of: query) { limit = 50 }
     }
 
     private func page(query: String) -> some View {
         let entries = Self.feed(jobStore.activity, lane: shown, query: query)
-        return PlainColumn {
+        return PlainColumn(pull: pull) {
             // Only while a check runs, or when one couldn't: the bar's ↻ and
             // a pull ask for one, and ⋯ has the history.
             if replySync.isSyncing || replySync.hasProblem {

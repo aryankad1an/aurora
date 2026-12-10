@@ -71,6 +71,8 @@ struct PlainList<RowMenu: View>: View {
     var isLoading = false
     /// The fewest items the A–Z slider shows for.
     var sliderMinimum = 20
+    /// Whether the items come in one after another, rather than being there.
+    var cascades = true
     /// Called as the last items come into view, for the next page.
     var onReachEnd: (() -> Void)?
     let onOpen: (String) -> Void
@@ -205,14 +207,14 @@ struct PlainList<RowMenu: View>: View {
         return LazyVStack(spacing: card == nil ? 8 : 14) {
             if let header, query.isEmpty, !isSelecting {
                 header
-                    .modifier(Cascade(order: 0, hasArrived: hasArrived))
+                    .modifier(Cascade(order: 0, hasArrived: hasArrived || !cascades))
                     .transition(.opacity)
             }
             ForEach(rows) { row in
                 PlainItem(row: row, pick: pick,
                           isTicked: isSelecting ? selection?.contains(row.id) : nil,
                           onOpen: open, onFavourite: onFavourite, card: card)
-                    .modifier(Cascade(order: order[row.id], hasArrived: hasArrived))
+                    .modifier(Cascade(order: order[row.id], hasArrived: hasArrived || !cascades))
                     .contentShape(.contextMenuPreview, .rect(cornerRadius: card == nil ? 14 : Theme.Radius.hero, style: .continuous))
                     .contextMenu { rowMenu(row.id) }
                     .sweepRow(row.id, in: sweep)
@@ -374,15 +376,38 @@ private struct IndexSlider: View {
     }
 }
 
+/// How far a list is pulled down past its top, held apart from the screen it's
+/// on so that pulling redraws only what follows it.
+@Observable
+final class ListPull {
+    var distance: CGFloat = 0
+}
+
+/// Goes down with a list pulled past its top, as the bar over it does.
+struct FollowsPull: ViewModifier {
+    let pull: ListPull
+
+    func body(content: Content) -> some View {
+        content.offset(y: pull.distance)
+    }
+}
+
 /// The same list for rows that aren't all alike, such as Activity's: groups
 /// under labels, each row set in place by `plainRow`.
 struct PlainColumn<Content: View>: View {
+    /// Told how far it's been pulled down past its top.
+    var pull: ListPull?
     @ViewBuilder let content: Content
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) { content }
                 .padding(.bottom, 24)
+        }
+        .onScrollGeometryChange(for: CGFloat.self) {
+            max(0, -($0.contentOffset.y + $0.contentInsets.top))
+        } action: { _, distance in
+            pull?.distance = distance
         }
         .swipeActionsContainer()
         .scrollDismissesKeyboard(.immediately)

@@ -80,7 +80,7 @@ struct CompanyContactsView: View {
 
     var body: some View {
         PlainList(rows: job.map(rows) ?? [], query: $query,
-                  isLoading: job == nil && (isResolving || jobStore.isLoading), sliderMinimum: 2,
+                  isLoading: job == nil && (isResolving || jobStore.isLoading), sliderMinimum: 2, cascades: false,
                   onOpen: { id in detailContact = job?.contacts.first { $0.id == id } },
                   header: job.map { AnyView(header($0)) },
                   empty: job == nil
