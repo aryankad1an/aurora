@@ -169,6 +169,8 @@ enum TabSlide {
     /// Where a tab's title bar ends, and the glass in it.
     private struct Bar {
         var bottom: CGFloat = 0
+        /// Whether the list runs on up behind it.
+        var isOverList = false
         var pills: [(frame: CGRect, picture: UIView)] = []
     }
 
@@ -200,24 +202,44 @@ enum TabSlide {
         let travel = CGFloat(to - from) * area.width
         let length = PageMotion.length(abs(to - from))
         stage.landing = CACurrentMediaTime() + length
-        let bars = cross(leaving, arriving, width: area.width, in: stage, over: length)
+        let passing = (min(from, to)...max(from, to)).compactMap { index -> (index: Int, page: Page)? in
+            guard let page = index == from ? leaving : others[AppTab.allCases[index]],
+                  page.picture.bounds.width == area.width else { return nil }
+            return (index, page)
+        }
+        // What stays still ends where the shortest of the title bars does. Any
+        // lower and it would cut across the top of that one's page; what a
+        // taller bar has below there goes with its page.
+        // A little short of it, so as not to leave a sliver of what's below it behind.
+        let shortest = passing.map(\.page.bar.bottom).min() ?? 0
+        let edge = max(shortest - 4, 0)
+        let bars = cross(leaving, arriving, width: area.width, height: edge, in: stage, over: length)
 
         let blur = ExposureView(frame: stage.bounds)
         blur.expose()
-        stage.insertSubview(blur, at: 1)
+        let moving = UIView(frame: stage.bounds)
+        moving.addSubview(blur)
+        stage.insertSubview(moving, at: 1)
         let strip = UIView(frame: blur.bounds)
         blur.addSubview(strip)
-        for index in min(from, to)...max(from, to) {
-            guard let page = index == from ? leaving : others[AppTab.allCases[index]],
-                  page.picture.bounds.width == area.width else { continue }
-            // All of it but its title bar, which doesn't move.
-            let box = UIView(frame: CGRect(x: CGFloat(index - from) * area.width, y: page.bar.bottom,
-                                           width: area.width, height: area.height - page.bar.bottom))
+        var landed = bars
+        for (index, page) in passing {
+            let box = UIView(frame: CGRect(x: CGFloat(index - from) * area.width, y: edge,
+                                           width: area.width, height: area.height - edge))
             box.clipsToBounds = true
-            page.picture.frame.origin = CGPoint(x: 0, y: -page.bar.bottom)
+            page.picture.frame.origin = CGPoint(x: 0, y: -edge)
             box.addSubview(page.picture)
+            let isSoft = page.bar.isOverList && page.bar.bottom - shortest < 1
+            if isSoft { box.layer.mask = softTop(box.bounds) }
             strip.addSubview(box)
-            if index == to { box.layer.add(reveal(over: abs(to - from)), forKey: "reveal") }
+            if index == to, isSoft {
+                // The tab itself would show through, sliced where the picture
+                // isn't: it's kept behind until it has landed.
+                let ground = UIView(frame: CGRect(x: 0, y: edge, width: area.width, height: softness))
+                ground.backgroundColor = UIColor(Color.paper)
+                moving.insertSubview(ground, at: 0)
+                landed.append(moving)
+            } else if index == to { box.layer.add(reveal(over: abs(to - from)), forKey: "reveal") }
         }
         tabs.view.insertSubview(stage, aboveSubview: pages)
         running = stage
@@ -225,7 +247,7 @@ enum TabSlide {
         strip.layer.transform = CATransform3DMakeTranslation(-travel, 0, 0)
         strip.layer.add(PageMotion.slide(from: 0, to: -travel, over: abs(to - from)), forKey: "slide")
         UIView.animate(withDuration: 0.15, delay: PageMotion.landing(abs(to - from)), options: .curveEaseInOut) {
-            for bar in bars { bar.alpha = 0 }
+            for view in landed { view.alpha = 0 }
         } completion: { _ in
             stage.removeFromSuperview()
         }
@@ -238,12 +260,12 @@ enum TabSlide {
 
     /// Crosses from one title bar to the other, in place. Gives back what it
     /// put up, to take down once the tab is in.
-    private static func cross(_ old: Page, _ new: Page?, width: CGFloat,
+    private static func cross(_ old: Page, _ new: Page?, width: CGFloat, height: CGFloat,
                               in stage: UIView, over length: TimeInterval) -> [UIView] {
         let cover = UIView(frame: stage.bounds)
         stage.addSubview(cover)
         for page in [new, old].compactMap(\.self) {
-            let box = UIView(frame: CGRect(x: 0, y: 0, width: width, height: page.bar.bottom))
+            let box = UIView(frame: CGRect(x: 0, y: 0, width: width, height: height))
             box.clipsToBounds = true
             cover.addSubview(box)
             page.top.layer.removeAllAnimations()
@@ -329,6 +351,18 @@ enum TabSlide {
         return glass
     }
 
+    private static let softness: CGFloat = 40
+
+    /// Fades in what's just under a title bar, so that a row half behind it
+    /// doesn't slide off sliced in two.
+    private static func softTop(_ bounds: CGRect) -> CALayer {
+        let mask = CAGradientLayer()
+        mask.frame = bounds
+        mask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
+        mask.locations = [0, NSNumber(value: softness / max(bounds.height, softness))]
+        return mask
+    }
+
     /// What the pictures are on. It takes no touches: the first one on the tab
     /// clears it away, as the tab under it is about to move.
     private final class Stage: UIView {
@@ -392,7 +426,7 @@ enum TabSlide {
         func picture(_ rect: CGRect) -> UIView? {
             view.resizableSnapshotView(from: rect, afterScreenUpdates: false, withCapInsets: .zero)
         }
-        guard let whole = picture(area), let top = picture(area) else { return nil }
+        guard let whole = picture(area), var top = picture(area) else { return nil }
         whole.frame = area
         top.frame = area
         var bar = Bar()
@@ -401,6 +435,14 @@ enum TabSlide {
            !navigation.isNavigationBarHidden {
             let view = navigation.navigationBar
             bar.bottom = view.convert(view.bounds, to: root).maxY
+            // Scrolled, and with nothing pinned under the bar for it to go behind.
+            if let list = scrolls(in: root).max(by: { $0.bounds.height < $1.bounds.height }) {
+                let inset = list.adjustedContentInset.top
+                bar.isOverList = inset < bar.bottom + 20 && list.contentOffset.y + inset > 4
+                if bar.isOverList, let field = searchField(in: view) {
+                    top = top.covering(field, at: field.convert(field.bounds, to: root), downTo: bar.bottom)
+                }
+            }
             bar.pills = glass(in: view).compactMap { pill in
                 let frame = pill.convert(pill.bounds, to: root)
                 return picture(frame).map { (frame, $0) }
@@ -408,6 +450,11 @@ enum TabSlide {
             .sorted { $0.0.minX < $1.0.minX }
         }
         return Page(picture: whole, top: top, bar: bar)
+    }
+
+    private static func searchField(in view: UIView) -> UITextField? {
+        if let field = view as? UISearchTextField { return field }
+        return view.subviews.lazy.compactMap { searchField(in: $0) }.first
     }
 
     private static func navigation(in controller: UIViewController) -> UINavigationController? {
@@ -471,5 +518,41 @@ enum TabSlide {
             if let tabs = find(in: child) { return tabs }
         }
         return nil
+    }
+}
+
+private extension UIView {
+    /// This picture of a title bar, its search field drawn again without the
+    /// rows behind it: the half of one that's there would stay when the rest
+    /// of it slides away.
+    func covering(_ field: UITextField, at frame: CGRect, downTo bottom: CGFloat) -> UIView {
+        let covered = UIView(frame: self.frame)
+        covered.addSubview(self)
+        let ground = UIView(frame: CGRect(x: 0, y: frame.minY - 4, width: bounds.width, height: bottom - frame.minY + 4))
+        ground.backgroundColor = UIColor(Color.paper)
+        covered.addSubview(ground)
+
+        let capsule = UIView(frame: frame)
+        capsule.backgroundColor = UIColor(white: 0.12, alpha: 1)
+        capsule.layer.cornerRadius = frame.height / 2
+        capsule.layer.borderWidth = 0.5
+        capsule.layer.borderColor = UIColor(white: 1, alpha: 0.1).cgColor
+        covered.addSubview(capsule)
+        if let image = field.leftView as? UIImageView {
+            let icon = UIImageView(image: image.image)
+            icon.preferredSymbolConfiguration = image.preferredSymbolConfiguration
+            icon.contentMode = image.contentMode
+            icon.tintColor = image.tintColor
+            icon.frame = image.convert(image.bounds, to: field)
+            capsule.addSubview(icon)
+        }
+        let isEmpty = field.text?.isEmpty ?? true
+        let words = UILabel(frame: field.editingRect(forBounds: field.bounds))
+        words.font = field.font
+        words.text = isEmpty ? field.placeholder : field.text
+        words.textColor = isEmpty ? .secondaryLabel : .label
+        capsule.addSubview(words)
+        capsule.overrideUserInterfaceStyle = .dark
+        return covered
     }
 }
