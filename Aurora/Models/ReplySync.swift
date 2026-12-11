@@ -333,32 +333,15 @@ final class ReplySync {
 
     // MARK: - Running
 
-    /// Recover missing thread ids, then look for replies. Safe to call often:
-    /// each send is recovered once and checked only while it's unanswered.
-    ///
-    /// - Parameters:
-    ///   - sends: user's sent records.
-    ///   - emailByContact: recipient address per contact id, needed to search Sent.
-    ///   - excludingContactIDs: contacts already known to be invalid/bounced, to skip checking.
-    ///   - lookingUpNames: addresses to look for a name for in the account's
-    ///     mail (`MailboxNames`), as the run's last step.
-    @discardableResult
-    func run(sends: [MailSend],
-             emailByContact: [String: String],
-             excludingContactIDs: Set<String> = [],
-             forceFullCheck: Bool = false,
-             lookingUpNames names: [String] = []) async -> Outcome {
-        await run(forceFullCheck: forceFullCheck) {
-            Inputs(sends: sends, emailByContact: emailByContact,
-                   excludingContactIDs: excludingContactIDs, lookingUpNames: names)
-        }
-    }
-
-    /// What a check reads from: see `run(sends:…)` for each.
+    /// What a check reads from.
     struct Inputs {
         var sends: [MailSend]
+        /// The address each contact was mailed at, needed to search Sent.
         var emailByContact: [String: String]
+        /// Contacts already known to be invalid or bounced, to skip.
         var excludingContactIDs: Set<String> = []
+        /// Addresses to look for a name for in the account's mail
+        /// (`MailboxNames`), as the run's last step.
         var lookingUpNames: [String] = []
         /// Who each contact is, for saying who answered or bounced.
         var people: [String: Person] = [:]
@@ -369,8 +352,11 @@ final class ReplySync {
         var company: String
     }
 
-    /// A check whose inputs take a while to gather — a reload, a fetch of the
-    /// contacts mailed. They're gathered once the check has begun, so the wait
+    /// Recover missing thread ids, then look for replies. Safe to call often:
+    /// each send is recovered once and checked only while it's unanswered.
+    ///
+    /// Its inputs take a while to gather — a reload, a fetch of the contacts
+    /// mailed. They're gathered once the check has begun, so the wait
     /// shows as the check running ("Updating", the timeline's steps waiting)
     /// rather than as a tap that did nothing.
     ///

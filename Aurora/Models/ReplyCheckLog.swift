@@ -37,9 +37,6 @@ nonisolated struct ReplyCheckRecord: Codable, Identifiable, Equatable {
         /// It stopped partway, and why.
         case stopped(String)
     }
-
-    /// How long it took, once it has finished.
-    var duration: TimeInterval? { finishedAt.map { $0.timeIntervalSince(startedAt) } }
 }
 
 /// The checks kept, newest first: the latest, and while one is running, the

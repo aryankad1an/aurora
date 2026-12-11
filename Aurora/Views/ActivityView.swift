@@ -170,12 +170,13 @@ struct ActivityView: View {
 
     private var content: some View {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bounced = jobStore.bouncedContacts(from: replySync)
         return ZStack {
             // Each lane is its own page, and the pages slide past as they lie
             // along the switcher: one movement, where changing the rows of a
             // single list moved every one of them by itself.
             ZStack {
-                page(query: query)
+                page(query: query, bounced: bounced)
                     .id(shown)
                     .transition(Self.crossing)
             }
@@ -186,7 +187,7 @@ struct ActivityView: View {
         .animation(.smooth(duration: 0.35).paced, value: query)
         // Not a `safeAreaBar`: that blurs the rows passing under it, frame by
         // frame, where the switcher's own black hides them already.
-        .safeAreaInset(edge: .top, spacing: 0) { switcher.modifier(FollowsPull(pull: pull)) }
+        .safeAreaInset(edge: .top, spacing: 0) { switcher(bounced: bounced.count).modifier(FollowsPull(pull: pull)) }
         // A pull here means "is there anything new?", and the answer to that lives
         // in Gmail, not in the database.
         .refreshable { await checkForReplies() }
@@ -198,9 +199,8 @@ struct ActivityView: View {
         .onChange(of: query) { limit = 50 }
     }
 
-    private func page(query: String) -> some View {
-        let entries = Self.feed(jobStore.activity, lane: shown, query: query)
-        return PlainColumn(pull: pull) {
+    private func page(query: String, bounced: [BouncedContact]) -> some View {
+        PlainColumn(pull: pull) {
             // Only while a check runs, or when one couldn't: the bar's ↻ and
             // a pull ask for one, and ⋯ has the history.
             if replySync.isSyncing || replySync.hasProblem {
@@ -237,7 +237,7 @@ struct ActivityView: View {
                                 withAnimation(Theme.Motion.snappy) { replySync.dismissBounce(item.contact.id) }
                             })
             case .sent, .replied:
-                ActivityFeed(entries: entries, limit: limit,
+                ActivityFeed(entries: feed(lane: shown, query: query), limit: limit,
                              isReplied: shown == .replied,
                              onOpen: { summaryItem = $0 },
                              onOpenContact: { show($0.contact, at: $0.company) },
@@ -263,10 +263,10 @@ struct ActivityView: View {
 
     /// The lanes, under the search field and above whichever list is showing,
     /// so it stays put while they change.
-    private var switcher: some View {
+    private func switcher(bounced: Int) -> some View {
         HStack(spacing: 8) {
             SegmentedSelector(segments: [(.queued, "Queued"), (.sent, "Sent"), (.bounced, "Bounced")],
-                              counts: [.queued: queuedCount, .bounced: bouncedCount],
+                              counts: [.queued: queuedCount, .bounced: bounced],
                               selection: Binding(get: { lane.home }, set: { lane = $0 }))
             if lane.home == .sent {
                 repliedFilter
@@ -311,26 +311,16 @@ struct ActivityView: View {
     }
 
     /// The entries in `lane` matching `query`, newest first.
-    private static func feed(_ entries: [ActivityEntry], lane: Lane, query: String) -> [ActivityEntry] {
-        // Folded once for the whole feed, not once per entry.
-        let search = SearchQuery(query)
-        if search == nil, lane != .replied { return entries }
-        return entries.filter { entry in
-            if lane == .replied, !entry.contact.hasReplied { return false }
-            guard let search else { return true }
-            return search.matches(entry.company, entry.contact.name, entry.contact.email,
-                                  entry.contact.position, entry.contact.sentSubject)
-        }
+    private func feed(lane: Lane, query: String) -> [ActivityEntry] {
+        let entries = SearchQuery(query).map(jobStore.activity(matching:)) ?? jobStore.activity
+        return lane == .replied ? entries.filter(\.contact.hasReplied) : entries
     }
-
-    private var bounced: [BouncedContact] { jobStore.bouncedContacts(from: replySync) }
 
     /// The bounces matching `query`, by the person or their company.
     private static func bounced(_ bounced: [BouncedContact], matching query: String) -> [BouncedContact] {
         guard let search = SearchQuery(query) else { return bounced }
         return bounced.filter { search.matches(folded: SearchQuery.haystack($0.contact.searchFields + [$0.company])) }
     }
-    private var bouncedCount: Int { bounced.count }
 
     /// Batches in the queue with mail still to go, for the lane's count.
     private var queuedCount: Int { mailQueue.batches.count(where: \.hasWork) }
@@ -440,14 +430,9 @@ private struct ActivityFeed: View {
                 case .day(let day):
                     GroupHeader(title: Self.label(day))
                 case .mail(let entry):
-                    FeedRow(entry: entry, showsSubject: isReplied) { onOpen(entry) }
-                        .plainRow()
-                        .contextMenu {
-                            Button("Open Mail", systemImage: "envelope.open") { onOpen(entry) }
-                            Button("Open Contact", systemImage: "person.text.rectangle") { onOpenContact(entry) }
-                            Button("Open Company", systemImage: "building.2") { onOpenCompany(entry) }
-                            Button("Check for Bounce", systemImage: "arrow.uturn.backward.circle") { onCheckBounce(entry) }
-                        }
+                    FeedRow(entry: entry, showsSubject: isReplied, onOpen: onOpen, onOpenContact: onOpenContact,
+                            onOpenCompany: onOpenCompany, onCheckBounce: onCheckBounce)
+                        .equatable()
                 }
             }
             if entries.count > limit {
@@ -494,10 +479,18 @@ private struct ActivityFeed: View {
 
 /// One mail, as the app's lists set a line: who, where, when, and what they
 /// said if they answered, or what was sent to them.
-private struct FeedRow: View {
+private struct FeedRow: View, Equatable {
     let entry: ActivityEntry
     let showsSubject: Bool
-    let action: () -> Void
+    let onOpen: (ActivityEntry) -> Void
+    let onOpenContact: (ActivityEntry) -> Void
+    let onOpenCompany: (ActivityEntry) -> Void
+    let onCheckBounce: (ActivityEntry) -> Void
+
+    /// Drawn again only for a different mail: what it does never changes.
+    static func == (a: Self, b: Self) -> Bool {
+        a.entry == b.entry && a.showsSubject == b.showsSubject
+    }
 
     private var hasReplied: Bool { entry.contact.hasReplied }
 
@@ -519,11 +512,18 @@ private struct FeedRow: View {
         }
         .padding(.vertical, 12)
         .contentShape(.rect)
-        .onTapGesture(perform: action)
+        .onTapGesture { onOpen(entry) }
         .scrollsInAndOut()
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Shows the mail that was sent")
+        .plainRow()
+        .contextMenu {
+            Button("Open Mail", systemImage: "envelope.open") { onOpen(entry) }
+            Button("Open Contact", systemImage: "person.text.rectangle") { onOpenContact(entry) }
+            Button("Open Company", systemImage: "building.2") { onOpenCompany(entry) }
+            Button("Check for Bounce", systemImage: "arrow.uturn.backward.circle") { onCheckBounce(entry) }
+        }
     }
 }
 

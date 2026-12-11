@@ -44,26 +44,53 @@ enum SupabaseAPI {
             fresherColumnsMissing = !probe.hasFresher
             alsoKnownAsColumnMissing = !probe.hasAlsoKnownAs
         }
-        return try decoder.decode([Job].self, from: data)
+        return try await decode([Job].self, from: data)
     }
 
     /// Every company with someone this account can read, light enough to fetch
     /// whole: the list's A–Z index. The server caps a reply at 1000 rows.
     static func fetchCatalogIndex() async throws -> [CatalogRow] {
-        let page = 1000
-        var rows: [CatalogRow] = []
-        while true {
-            let data = try await send(makeRequest(path: "companies", query: [
+        try await everyPage {
+            try await count("companies", [readableContacts()], column: "id,recruiters!inner(id)")
+        } fetch: { offset, page in
+            try await fetch([CatalogRow].self, makeRequest(path: "companies", query: [
                 URLQueryItem(name: "select", value: "id,name,sector,recruiters!inner(id,is_valid)"),
                 readableContacts(),
                 URLQueryItem(name: "order", value: "name,id"),
                 URLQueryItem(name: "limit", value: String(page)),
-                URLQueryItem(name: "offset", value: String(rows.count))
+                URLQueryItem(name: "offset", value: String(offset))
             ]))
-            let batch = try await Task.detached { try JSONDecoder().decode([CatalogRow].self, from: data) }.value
-            rows += batch
-            guard batch.count == page else { return rows }
         }
+    }
+
+    /// Every row of a list, in order, where the server gives at most a thousand
+    /// a reply. The rows are counted while the first page comes, so the pages
+    /// after it are asked for together rather than each waiting on the last.
+    private static func everyPage<Row: Sendable>(
+        count: @escaping @Sendable @MainActor () async throws -> Int,
+        fetch: @escaping @Sendable @MainActor (_ offset: Int, _ page: Int) async throws -> [Row]
+    ) async throws -> [Row] {
+        let page = 1000
+        async let counted = try? count()
+        var rows = try await fetch(0, page)
+        guard rows.count == page else { return rows }
+
+        let total = await counted ?? 0
+        let pages = try await withThrowingTaskGroup(of: (Int, [Row]).self) { group in
+            for offset in stride(from: page, to: total, by: page) {
+                group.addTask { (offset, try await fetch(offset, page)) }
+            }
+            return try await group.reduce(into: [Int: [Row]]()) { $0[$1.0] = $1.1 }
+        }
+        for offset in pages.keys.sorted() { rows += pages[offset] ?? [] }
+
+        // Whatever was added since the count, or everything if it failed.
+        while rows.count % page == 0 {
+            let more = try await fetch(rows.count, page)
+            rows += more
+            if more.isEmpty { break }
+        }
+        return rows
     }
 
     private struct ColumnProbe: Decodable {
@@ -147,7 +174,7 @@ enum SupabaseAPI {
             readableContacts(),
             URLQueryItem(name: "limit", value: String(limit))
         ])
-        return (try? decoder.decode([Job].self, from: try await send(request))) ?? []
+        return (try? await fetch([Job].self, request)) ?? []
     }
 
     /// Companies whose name or sector matches `pattern`, or that list `domain`.
@@ -171,10 +198,10 @@ enum SupabaseAPI {
             ])
         }
         do {
-            return try decoder.decode([Job].self, from: try await send(request(includingDomains: !domainsColumnMissing)))
+            return try await fetch([Job].self, request(includingDomains: !domainsColumnMissing))
         } catch SupabaseError.schemaOutOfDate where !domainsColumnMissing {
             domainsColumnMissing = true
-            return try decoder.decode([Job].self, from: try await send(request(includingDomains: false)))
+            return try await fetch([Job].self, request(includingDomains: false))
         }
     }
 
@@ -212,7 +239,7 @@ enum SupabaseAPI {
             ])
         }
         do {
-            return try decoder.decode([Job].self, from: try await send(request(includingWebsite: !fresherColumnsMissing)))
+            return try await fetch([Job].self, request(includingWebsite: !fresherColumnsMissing))
         } catch SupabaseError.schemaOutOfDate where !fresherColumnsMissing {
             fresherColumnsMissing = true
             return try await companiesListing(domain)
@@ -234,7 +261,7 @@ enum SupabaseAPI {
             readableContacts(),
             URLQueryItem(name: "id", value: "in.(\(ids.sorted().joined(separator: ",")))")
         ])
-        return try decoder.decode([Job].self, from: try await send(request))
+        return try await fetch([Job].self, request)
     }
 
     /// Fetch a single company by id from Supabase with all contacts and sector.
@@ -244,8 +271,7 @@ enum SupabaseAPI {
             readableContacts(),
             URLQueryItem(name: "id", value: "eq.\(id)")
         ])
-        let data = try await send(request)
-        return try decoder.decode([Job].self, from: data).first
+        return try await fetch([Job].self, request).first
     }
 
     /// The company a contact is filed under.
@@ -270,11 +296,10 @@ enum SupabaseAPI {
             readableContacts(under: "companies.recruiters"),
             URLQueryItem(name: "user_email", value: "eq.\(userEmail)")
         ])
-        let data = try await send(request)
         // Each row wraps the embedded company; a company deleted out from under a
         // membership row (before the FK cascade fires) comes back null — skip it.
-        struct Row: Decodable { let companies: Job? }
-        return try decoder.decode([Row].self, from: data)
+        nonisolated struct Row: Decodable, Sendable { let companies: Job? }
+        return try await fetch([Row].self, request)
             .compactMap(\.companies)
             .sortedByName()
     }
@@ -323,18 +348,14 @@ enum SupabaseAPI {
     /// reads a thousand at a time until a short page says that's all of them.
     static func fetchSends(userEmail: String, limit: Int = defaultPageSize, offset: Int = 0) async throws -> [MailSend] {
         if limit == 0 {
-            let page = 1000
-            var all: [MailSend] = []
+            // A mail recorded mid-read lands at the top and pushes every row
+            // down one, so a page can start with a row another ended on.
             var seen = Set<String>()
-            var offset = 0
-            while true {
-                let batch = try await fetchSends(userEmail: userEmail, limit: page, offset: offset)
-                offset += batch.count
-                // A mail recorded mid-read lands at the top and pushes every row down
-                // one, so the next page starts with a row already read.
-                all += batch.filter { seen.insert($0.id).inserted }
-                if batch.count < page { return all }
-            }
+            return try await everyPage {
+                try await count("mail_sends", [URLQueryItem(name: "user_email", value: "eq.\(userEmail)")])
+            } fetch: { offset, page in
+                try await fetchSends(userEmail: userEmail, limit: page, offset: offset)
+            }.filter { seen.insert($0.id).inserted }
         }
         var queryItems: [URLQueryItem] = [
             URLQueryItem(name: "select", value: "*"),
@@ -347,8 +368,7 @@ enum SupabaseAPI {
             queryItems.append(URLQueryItem(name: "offset", value: String(offset)))
         }
         let request = makeRequest(path: "mail_sends", query: queryItems)
-        let data = try await send(request)
-        return try decoder.decode([MailSend].self, from: data)
+        return try await fetch([MailSend].self, request)
     }
 
     /// The full send history for one contact, newest first.
@@ -359,8 +379,7 @@ enum SupabaseAPI {
             URLQueryItem(name: "recruiter_id", value: "eq.\(contactID)"),
             URLQueryItem(name: "order", value: "sent_at.desc")
         ])
-        let data = try await send(request)
-        return try decoder.decode([MailSend].self, from: data)
+        return try await fetch([MailSend].self, request)
     }
 
     /// Build the Activity feed from the user's send history — one entry per
@@ -379,18 +398,18 @@ enum SupabaseAPI {
         // The contact (opened from its seal) and the name of its company. A
         // contact this account can no longer read leaves its sends out of the
         // feed.
-        struct Row: Decodable {
+        nonisolated struct Row: Decodable, Sendable {
             let contact: Contact
             let companyName: String?
             private enum Key: String, CodingKey { case companies }
-            private struct Company: Decodable { let name: String }
+            nonisolated private struct Company: Decodable { let name: String }
             init(from decoder: Decoder) throws {
                 contact = try Contact(from: decoder)
                 companyName = try decoder.container(keyedBy: Key.self)
                     .decodeIfPresent(Company.self, forKey: .companies)?.name
             }
         }
-        struct Rows: Decodable {
+        nonisolated struct Rows: Decodable, Sendable {
             let rows: [Row]
             init(from decoder: Decoder) throws {
                 var container = try decoder.unkeyedContainer()
@@ -411,31 +430,36 @@ enum SupabaseAPI {
                 URLQueryItem(name: "id", value: "in.(\(allIDs[start..<min(start + defaultPageSize, allIDs.count)].joined(separator: ",")))")
             ])
         }
-        let pages = try await withThrowingTaskGroup(of: Data.self) { group in
-            for request in requests { group.addTask { try await send(request) } }
-            return try await group.reduce(into: [Data]()) { $0.append($1) }
+        let pages = try await withThrowingTaskGroup(of: Rows.self) { group in
+            for request in requests { group.addTask { try await fetch(Rows.self, request) } }
+            return try await group.reduce(into: [Rows]()) { $0.append($1) }
         }
-        var byID = held
+        var found = held
         for page in pages {
-            for row in try decoder.decode(Rows.self, from: page).rows {
+            for row in page.rows {
                 let c = row.contact
-                byID[c.id] = HeldContact(c, company: row.companyName ?? "")
+                found[c.id] = HeldContact(c, company: row.companyName ?? "")
             }
         }
 
-        // One entry per send, keyed by the send's own id (unique per send).
-        return sends.compactMap { send -> ActivityEntry? in
-            guard let info = byID[send.contactID] else { return nil }
-            var contact = Contact(id: send.contactID, email: info.email, name: info.name, phone: info.phone,
-                                  position: info.position, greetingName: info.greetingName,
-                                  linkedIn: info.linkedIn, location: info.location, isValid: info.isValid,
-                                  isSent: true, sentAt: send.sentAt,
-                                  sentSubject: send.subject, sentBody: send.body,
-                                  repliedAt: send.repliedAt, replyFrom: send.replyFrom,
-                                  replySnippet: send.replySnippet)
-            contact.vaultID = info.vaultID
-            return ActivityEntry(id: send.id, company: info.company, contact: contact)
-        }
+        // One entry per send, keyed by the send's own id (unique per send), and
+        // put together off the main thread: a history runs to thousands.
+        let byID = found
+        return await Task.detached(priority: .userInitiated) {
+            sends.compactMap { send -> ActivityEntry? in
+                guard let info = byID[send.contactID] else { return nil }
+                var contact = Contact(id: send.contactID, email: info.email, name: info.name, phone: info.phone,
+                                      position: info.position, greetingName: info.greetingName,
+                                      linkedIn: info.linkedIn, location: info.location, isValid: info.isValid,
+                                      isSent: true, sentAt: send.sentAt,
+                                      sentSubject: send.subject, sentBody: send.body,
+                                      repliedAt: send.repliedAt, replyFrom: send.replyFrom,
+                                      replySnippet: send.replySnippet)
+                contact.vaultID = info.vaultID
+                return ActivityEntry(id: send.id, company: info.company, contact: contact)
+            }
+            .sorted(by: ActivityEntry.newestFirst)
+        }.value
     }
 
     /// What the Activity feed needs of a contact, and of the company they're at.
@@ -469,7 +493,7 @@ enum SupabaseAPI {
     }
 
     /// A row that didn't open, stepped past.
-    private struct Skipped: Decodable {}
+    nonisolated private struct Skipped: Decodable {}
 
     // MARK: - Company catalog writes
 
@@ -776,15 +800,11 @@ enum SupabaseAPI {
                 URLQueryItem(name: "id", value: "in.(\(ids[start..<min(start + 100, ids.count)].joined(separator: ",")))")
             ])
         }
-        return try await withThrowingTaskGroup(of: Data.self) { group in
+        return try await withThrowingTaskGroup(of: LossyContacts.self) { group in
             for request in requests {
-                group.addTask { try await send(request) }
+                group.addTask { try await fetch(LossyContacts.self, request) }
             }
-            var contacts: [Contact] = []
-            for try await data in group {
-                contacts += try decoder.decode(LossyContacts.self, from: data).contacts
-            }
-            return contacts
+            return try await group.reduce(into: []) { $0 += $1.contacts }
         }
     }
 
@@ -797,7 +817,7 @@ enum SupabaseAPI {
         // Checked like any other request: a refused count (an expired key, a
         // pending migration) says why rather than "Unexpected response".
         let total = try await count("recruiters", [filter])
-        struct Row: Decodable {
+        nonisolated struct Row: Decodable, Sendable {
             let companyID: String
             let contact: Contact
             private enum Key: String, CodingKey { case company_id }
@@ -806,7 +826,7 @@ enum SupabaseAPI {
                 contact = try Contact(from: decoder)
             }
         }
-        struct Rows: Decodable {
+        nonisolated struct Rows: Decodable, Sendable {
             let rows: [Row]
             init(from decoder: Decoder) throws {
                 var container = try decoder.unkeyedContainer()
@@ -826,14 +846,14 @@ enum SupabaseAPI {
                 URLQueryItem(name: "offset", value: String(offset))
             ])
         }
-        let pages = try await withThrowingTaskGroup(of: Data.self) { group in
-            for request in requests { group.addTask { try await send(request) } }
-            return try await group.reduce(into: [Data]()) { $0.append($1) }
+        let pages = try await withThrowingTaskGroup(of: Rows.self) { group in
+            for request in requests { group.addTask { try await fetch(Rows.self, request) } }
+            return try await group.reduce(into: [Rows]()) { $0.append($1) }
         }
         var seen = Set<String>()
         var rows: [(companyID: String, contact: Contact)] = []
-        for data in pages {
-            for row in try decoder.decode(Rows.self, from: data).rows where seen.insert(row.contact.id).inserted {
+        for page in pages {
+            for row in page.rows where seen.insert(row.contact.id).inserted {
                 rows.append((row.companyID, row.contact))
             }
         }
@@ -1155,6 +1175,17 @@ enum SupabaseAPI {
         return data
     }
 
+    /// Send `request` and read what comes back.
+    private static func fetch<Value: Decodable & Sendable>(_ type: Value.Type, _ request: URLRequest) async throws -> Value {
+        try await decode(type, from: try await send(request))
+    }
+
+    /// Read `data` off the main thread: contacts and mail come out of their
+    /// seals one row at a time, and a page of them would hold the screen up.
+    nonisolated private static func decode<Value: Decodable & Sendable>(_ type: Value.Type, from data: Data) async throws -> Value {
+        try await Task.detached(priority: .userInitiated) { try decoder.decode(type, from: data) }.value
+    }
+
     /// Send `request` as this account. A session the server turns away as
     /// expired (PostgREST's PGRST30x) is renewed and the request sent once
     /// more; it was refused before anything ran, so sending it again is safe.
@@ -1263,19 +1294,19 @@ enum SupabaseAPI {
     /// one, and every timestamp in every load went through two fresh ones —
     /// several hundred per reload, on the main actor. (Formatters are safe to
     /// share once configured.)
-    private static let fractionalFormatter: ISO8601DateFormatter = {
+    nonisolated(unsafe) private static let fractionalFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter
     }()
 
-    private static let plainFormatter: ISO8601DateFormatter = {
+    nonisolated(unsafe) private static let plainFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         return formatter
     }()
 
-    static let decoder: JSONDecoder = {
+    nonisolated static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { dec in
             let raw = try dec.singleValueContainer().decode(String.self)
@@ -1292,12 +1323,12 @@ enum SupabaseAPI {
     /// Read digit by digit: a mail history is thousands of these, and putting
     /// each through `ISO8601DateFormatter` held the launch up for over half a
     /// second. The formatters are left for anything written another way.
-    private static func parseTimestamp(_ string: String) -> Date? {
+    nonisolated private static func parseTimestamp(_ string: String) -> Date? {
         fastTimestamp(string) ?? formattedTimestamp(string)
     }
 
     /// `2026-10-20T08:15:30.123456+00:00`, to the millisecond. Nil for any other shape.
-    private static func fastTimestamp(_ string: String) -> Date? {
+    nonisolated private static func fastTimestamp(_ string: String) -> Date? {
         let bytes = Array(string.utf8)
         var at = 0
         func number(_ digits: Int) -> Int? {
@@ -1353,7 +1384,7 @@ enum SupabaseAPI {
         return Date(timeIntervalSince1970: Double(seconds) + Double(milliseconds) / 1000)
     }
 
-    private static func formattedTimestamp(_ string: String) -> Date? {
+    nonisolated private static func formattedTimestamp(_ string: String) -> Date? {
         let normalized = string.replacingOccurrences(of: " ", with: "T")
         if let date = fractionalFormatter.date(from: normalized) { return date }
         let plain = plainFormatter

@@ -16,8 +16,10 @@ struct HaloMark: View {
     /// Brighter and larger, while the A–Z slider is on it.
     var isPicked = false
 
-    private var shape: AnyShape {
-        symbol == nil ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: size * 0.29, style: .continuous))
+    private var shape: AnyShape { Self.shape(size: size, isRound: symbol == nil) }
+
+    fileprivate static func shape(size: CGFloat, isRound: Bool) -> AnyShape {
+        isRound ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: size * 0.29, style: .continuous))
     }
 
     var body: some View {
@@ -34,10 +36,37 @@ struct HaloMark: View {
         .foregroundStyle(.ink)
         .frame(width: size, height: size)
         .glassEffect(.regular.tint(accent.opacity(isPicked ? 0.8 : 0.35)).interactive(), in: shape)
-        .background { shape.fill(accent).blur(radius: size * 0.29).opacity(isPicked ? 1 : 0.55) }
+        .background { HaloGlow.image(size: size, isRound: symbol == nil).foregroundStyle(accent).opacity(isPicked ? 1 : 0.55) }
         .scaleEffect(isPicked ? 1.14 : 1)
         .animation(.spring(duration: 0.3, bounce: 0.4).paced, value: isPicked)
         .accessibilityHidden(true)
+    }
+}
+
+/// The glow behind a mark, drawn once for each shape and size and tinted
+/// after. Blurred afresh for every row, it was work on every frame of a scroll.
+private enum HaloGlow {
+    private struct Key: Hashable {
+        let size: CGFloat
+        let isRound: Bool
+    }
+
+    private static var drawn: [Key: Image] = [:]
+
+    static func image(size: CGFloat, isRound: Bool) -> Image {
+        let key = Key(size: size, isRound: isRound)
+        if let image = drawn[key] { return image }
+        let blur = size * 0.29
+        let renderer = ImageRenderer(content: HaloMark.shape(size: size, isRound: isRound)
+            .fill(.white)
+            .frame(width: size, height: size)
+            .blur(radius: blur)
+            .padding(blur * 3))
+        renderer.scale = 2
+        guard let glow = renderer.uiImage else { return Image(uiImage: UIImage()) }
+        let image = Image(uiImage: glow).renderingMode(.template)
+        drawn[key] = image
+        return image
     }
 }
 

@@ -41,7 +41,7 @@ struct Profile: Codable, Equatable {
 
 /// One "sent" record: this Gmail user sent a mail to this contact. Each send
 /// is its own row, so the same contact can have many (the send history).
-struct MailSend: Decodable, Identifiable {
+nonisolated struct MailSend: Decodable, Identifiable, Sendable {
     let id: String
     let contactID: String
     let sentAt: Date?

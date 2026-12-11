@@ -8,9 +8,19 @@ extension WidgetSnapshot {
     init(sends: [MailSend], activity: [ActivityEntry], batches: [MailBatch], runningBatchID: UUID?,
          bounced: Int, tracked: Int, now: Date = .now, calendar: Calendar = .current) {
         let today = calendar.startOfDay(for: now)
-        func index(_ date: Date) -> Int? {
-            let back = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: today).day ?? .max
-            return (0..<Self.days).contains(back) ? Self.days - 1 - back : nil
+        // Newest first, a day's sends sit together: each day's bounds are
+        // worked out once, not once for every mail of it.
+        var current: Range<Date>?
+        func day(of date: Date) -> Date {
+            if let current, current.contains(date) { return current.lowerBound }
+            let start = calendar.startOfDay(for: date)
+            if let end = calendar.date(byAdding: .day, value: 1, to: start), end > start { current = start..<end }
+            return start
+        }
+        var slots: [Date: Int] = [:]
+        for back in 0..<Self.days {
+            guard let day = calendar.date(byAdding: .day, value: -back, to: today) else { continue }
+            slots[calendar.startOfDay(for: day)] = Self.days - 1 - back
         }
         var sent = Array(repeating: 0, count: Self.days)
         var replies = Array(repeating: 0, count: Self.days)
@@ -19,12 +29,13 @@ extension WidgetSnapshot {
         for send in sends {
             mailed.insert(send.contactID)
             if let at = send.sentAt {
-                sendDays.insert(calendar.startOfDay(for: at))
-                if let i = index(at) { sent[i] += 1 }
+                let day = day(of: at)
+                sendDays.insert(day)
+                if let i = slots[day] { sent[i] += 1 }
             }
             if let at = send.repliedAt {
                 replied.insert(send.contactID)
-                if let i = index(at) { replies[i] += 1 }
+                if let i = slots[day(of: at)] { replies[i] += 1 }
             }
         }
 
@@ -60,7 +71,7 @@ extension WidgetSnapshot {
                 .map { NextSend(state: $0.isDue(at: now) ? .scheduled : .paused, title: $0.title,
                                 at: $0.scheduledFor, mails: $0.pending) }
 
-        self.init(day: today, sent: sent, replies: replies, mailsSent: sends.count,
+        self.init(day: today, sent: sent, replies: replies,
                   peopleMailed: mailed.count, peopleReplied: replied.count,
                   streak: streak, streakEnd: streakEnd, latestReplies: Array(latest),
                   next: next, waiting: working.reduce(0) { $0 + $1.pending },

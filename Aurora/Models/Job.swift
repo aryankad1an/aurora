@@ -2,7 +2,7 @@ import Foundation
 
 /// A person at a company, backed by a Supabase `recruiters` row. `id` is the
 /// row's UUID (empty for a not-yet-saved draft).
-struct Contact: Identifiable, Decodable {
+nonisolated struct Contact: Identifiable, Decodable, Equatable, Sendable {
     var id: String = ""
 
     var email = ""
@@ -82,7 +82,7 @@ struct Contact: Identifiable, Decodable {
     /// their address carries in this account's mail, and the address. Every
     /// greeting in the app runs through here, so overriding one row fixes it
     /// everywhere at once.
-    var greeting: String {
+    @MainActor var greeting: String {
         let override = greetingName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard override.isEmpty else { return override }
         return RecipientName.greeting(name: name, email: email, replyFrom: replyFrom,
@@ -91,11 +91,11 @@ struct Contact: Identifiable, Decodable {
 
     /// Whether there's a name to greet them by. When there isn't, mail opens
     /// "Hi," and the app says "Name not detected" wherever the contact shows.
-    var isNameDetected: Bool { !greeting.isEmpty }
+    @MainActor var isNameDetected: Bool { !greeting.isEmpty }
 
     /// Whether this contact has nothing better than its address to be greeted
     /// by, and so is worth looking up in the account's mail.
-    var needsNameLookup: Bool {
+    @MainActor var needsNameLookup: Bool {
         // Without an address there's nothing to look up in the mail.
         email.contains("@") && RecipientName.needsLookup(name: name, email: email, greetingName: greetingName, replyFrom: replyFrom)
     }
@@ -109,14 +109,8 @@ struct Contact: Identifiable, Decodable {
     /// chooser, a selection's Send, the compose screen and the follow-up queue.
     var isMailable: Bool { isValid && email.contains("@") }
 
-    /// Whether this contact answers a (trimmed, non-empty) search — by name,
-    /// address or position. `Job.matches` runs the same test over its people.
-    func matches(_ query: String) -> Bool {
-        SearchQuery(query)?.matches(name, email, position) ?? false
-    }
-
     /// The fields a search finds a contact by.
-    nonisolated var searchFields: [String?] { [name, email, position] }
+    var searchFields: [String?] { [name, email, position] }
 
     /// Whether this contact wrote back to the last mail we sent them.
     var hasReplied: Bool { repliedAt != nil }
@@ -202,7 +196,7 @@ struct Contact: Identifiable, Decodable {
 
 /// A list of contact rows with the ones this account can't open left out — a
 /// company's contacts are every user's, and only the readable ones are kept.
-struct LossyContacts: Decodable {
+nonisolated struct LossyContacts: Decodable, Sendable {
     let contacts: [Contact]
 
     init(from decoder: Decoder) throws {
@@ -237,16 +231,25 @@ struct SentMail {
 /// contact, company name, and that send's subject/body/date. One per send (so
 /// repeat sends to the same contact are separate rows). Built from the send
 /// history directly, so it stays visible even after the company stops being a favourite.
-struct ActivityEntry: Identifiable {
+nonisolated struct ActivityEntry: Identifiable, Equatable, Sendable {
     let id: String        // the send's id (unique per send)
     let company: String
     var contact: Contact
     var date: Date? { contact.sentAt }
+
+    static func newestFirst(_ a: ActivityEntry, _ b: ActivityEntry) -> Bool {
+        switch (a.date, b.date) {
+        case let (l?, r?): return l > r
+        case (_?, nil): return true
+        case (nil, _?): return false
+        case (nil, nil): return a.company.localizedCaseInsensitiveCompare(b.company) == .orderedAscending
+        }
+    }
 }
 
 /// One company in the catalog, backed by a Supabase `companies` row, with its
 /// contacts (the embedded `recruiters` rows).
-struct Job: Identifiable, Decodable {
+nonisolated struct Job: Identifiable, Decodable, Sendable {
     var id: String = ""
     var company: String
     /// The company's sector/industry, when known.
@@ -498,7 +501,7 @@ struct Job: Identifiable, Decodable {
 
 /// A company's editable fields, as Edit Company holds them while they're
 /// changed: text fields as typed, so an empty field means "none".
-struct CompanyDetails: Equatable {
+nonisolated struct CompanyDetails: Equatable {
     var name = ""
     var sector = ""
     var alsoKnownAs: [String] = []
@@ -576,7 +579,7 @@ extension KeyRing.CompanyLinks {
     /// Each link tidied as it's stored ("x.com/acme" becomes
     /// "https://x.com/acme"), an empty one as none. One that isn't a web
     /// address is kept as typed, so the form can say so.
-    var normalized: Self {
+    nonisolated var normalized: Self {
         func clean(_ link: String?) -> String? {
             guard let text = link?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
             return CompanyLink.normalized(text) ?? text

@@ -675,15 +675,4 @@ nonisolated enum BounceReason: Equatable {
         case .other: "Couldn't be delivered"
         }
     }
-
-    var systemImage: String {
-        switch self {
-        case .addressNotFound: "person.crop.circle.badge.xmark"
-        case .domainNotFound: "globe.badge.chevron.backward"
-        case .mailboxFull: "tray.full"
-        case .rejected: "hand.raised"
-        case .noLongerThere: "person.crop.circle.badge.minus"
-        case .other: "exclamationmark.triangle"
-        }
-    }
 }

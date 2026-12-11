@@ -100,7 +100,7 @@ extension String {
     /// tail is the sender's own mail, not what they were told. Gmail's, Apple
     /// Mail's and Outlook's header shapes are recognised; a snippet that is
     /// nothing but a header is left as it is.
-    var withoutQuoteHeader: String {
+    nonisolated var withoutQuoteHeader: String {
         // Asked by every row of the feed: most have no header to look for.
         guard contains("On") else { return self }
         let header = #"(?s)\s+On\s+(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?|\d{1,2}\s+[A-Z][a-z]+\.?,?\s+\d{4},?|[A-Z][a-z]+\.?\s+\d{1,2},?\s+\d{4},?)\s.*$"#

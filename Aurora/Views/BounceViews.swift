@@ -22,15 +22,6 @@ extension BounceReason {
             "The mail couldn't be delivered. The server's own message is below."
         }
     }
-
-    /// Whether giving up on the address is the likely answer. For a full
-    /// mailbox or a refusal it often isn't, and the screen says so.
-    var suggestsInvalid: Bool {
-        switch self {
-        case .addressNotFound, .domainNotFound, .noLongerThere, .other: true
-        case .mailboxFull, .rejected: false
-        }
-    }
 }
 
 /// The check for bounces: the button that starts one and when it last ran, or

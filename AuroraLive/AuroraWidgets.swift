@@ -79,7 +79,7 @@ nonisolated extension WidgetSnapshot {
             day: today,
             sent: [6, 0, 12, 9, 0, 0, 14, 8, 22, 0, 17, 11, 5, 9],
             replies: [0, 1, 0, 0, 2, 0, 0, 1, 0, 3, 0, 1, 0, 2],
-            mailsSent: 214, peopleMailed: 186, peopleReplied: 31,
+            peopleMailed: 186, peopleReplied: 31,
             streak: 3, streakEnd: today,
             latestReplies: [
                 Reply(id: "1", name: "Maya Fernandes", company: "Northwind", at: now.addingTimeInterval(-40 * 60)),

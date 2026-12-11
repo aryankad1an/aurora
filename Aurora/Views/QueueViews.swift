@@ -58,9 +58,6 @@ enum BatchPhase: Equatable {
         case .finished: .finished
         }
     }
-
-    /// Waiting on the user: the card glows its colour.
-    var needsUser: Bool { self == .due || self == .paused }
 }
 
 /// How Activity's Queued lane groups batches, in the order they're listed:
@@ -77,17 +74,6 @@ enum QueueGroup: Int, CaseIterable, Identifiable {
         case .sending: "Sending"
         case .paused: "Paused"
         case .finished: "Finished"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .due: "bell.badge.fill"
-        case .waiting: "hourglass"
-        case .scheduled: "clock.fill"
-        case .sending: "paperplane.fill"
-        case .paused: "pause.circle.fill"
-        case .finished: "checkmark.circle.fill"
         }
     }
 }

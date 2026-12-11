@@ -14,8 +14,7 @@ nonisolated struct WidgetSnapshot: Codable, Equatable, Sendable {
     var sent: [Int]
     /// Replies that arrived each day, lined up with `sent`.
     var replies: [Int]
-    /// All time: mails sent, people mailed, and how many of them wrote back.
-    var mailsSent: Int
+    /// All time: people mailed, and how many of them wrote back.
     var peopleMailed: Int
     var peopleReplied: Int
     /// Days in a row with mail sent, ending on `streakEnd`.

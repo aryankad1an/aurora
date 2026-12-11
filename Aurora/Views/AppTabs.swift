@@ -385,6 +385,7 @@ enum TabSlide {
     /// each to run past (and the first visit to one doesn't wait on it).
     static func prepare() async {
         for (index, tab) in AppTab.allCases.enumerated() where kept[tab] == nil {
+            await scrollingStops()
             guard let tabs, tabs.view.window != nil, tabs.tabs.indices.contains(index),
                   let page = tabs.tabs[index].viewController, page.viewIfLoaded?.window == nil else { continue }
             page.view.frame = tabs.view.bounds
@@ -412,6 +413,13 @@ enum TabSlide {
             page.view.removeFromSuperview()
             page.endAppearanceTransition()
             if Task.isCancelled { return }
+        }
+    }
+
+    /// Waits out a scroll: drawing a tab takes a few frames, which would show.
+    private static func scrollingStops() async {
+        await withCheckedContinuation { done in
+            RunLoop.main.perform(inModes: [.default]) { done.resume() }
         }
     }
 

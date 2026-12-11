@@ -93,6 +93,9 @@ struct PlainList<RowMenu: View>: View {
     @State private var hasArrived = false
     /// Where the rows are, for two fingers sweeping down them.
     @State private var sweep = SweepRows()
+    /// What the items do, kept where an item can reach it without being drawn
+    /// again whenever the screen hands over new closures.
+    @State private var actions = PlainActions<RowMenu>()
 
     private var isSelecting: Bool { selection?.isSelecting ?? false }
 
@@ -123,7 +126,8 @@ struct PlainList<RowMenu: View>: View {
     /// The item whose arrival asks for the next page: ten from the end, so the
     /// page lands before the list runs out.
     private var endID: String? {
-        rows.dropLast(10).last?.id ?? rows.last?.id
+        guard onReachEnd != nil else { return nil }
+        return rows.dropLast(10).last?.id ?? rows.last?.id
     }
 
     /// The slider's stops, or none when a search, or a short list, has no use
@@ -137,23 +141,26 @@ struct PlainList<RowMenu: View>: View {
         }
         guard first.count > 1 else { return [] }
         let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)
-        var next = first["#"]
+        // Past the last letter there's nothing ahead: the last one it is.
+        var next = first["#"] ?? letters.last { first[$0] != nil }.flatMap { first[$0] }
         var stops: [IndexSlider.Stop] = []
         for letter in letters.reversed() {
             next = first[letter] ?? next
-            // Past the last letter there's nothing ahead: the last one it is.
-            let last = letters.last { first[$0] != nil }.flatMap { first[$0] }
-            if let id = next ?? last {
-                stops.insert(.init(label: letter, rowID: id, isEmpty: first[letter] == nil), at: 0)
-            }
+            if let next { stops.append(.init(label: letter, rowID: next, isEmpty: first[letter] == nil)) }
         }
-        if let id = first[PlainRow.favourites] { stops.insert(.init(label: PlainRow.favourites, rowID: id), at: 0) }
+        if let id = first[PlainRow.favourites] { stops.append(.init(label: PlainRow.favourites, rowID: id)) }
+        stops.reverse()
         if let id = first["#"] { stops.append(.init(label: "#", rowID: id)) }
         return stops
     }
 
     private var list: some View {
         let stops = stops
+        let ids = rows.map(\.id)
+        actions.open = open
+        actions.favourite = onFavourite
+        actions.card = card
+        actions.menu = rowMenu
         return ScrollViewReader { proxy in
             ScrollView {
                 items
@@ -164,9 +171,9 @@ struct PlainList<RowMenu: View>: View {
                     .padding(.bottom, 24)
                     // Results settle into place as the search narrows, and a new
                     // favourite glides to the top.
-                    .animation(.smooth(duration: 0.35).paced, value: rows.map(\.id))
+                    .animation(.smooth(duration: 0.35).paced, value: ids)
                     .contentShape(.rect)
-                    .sweepSelect(selection, ids: rows.map(\.id), in: sweep)
+                    .sweepSelect(selection, ids: ids, in: sweep)
             }
             .scrollIndicators(stops.isEmpty ? .automatic : .hidden)
             .scrollDismissesKeyboard(.immediately)
@@ -204,6 +211,7 @@ struct PlainList<RowMenu: View>: View {
     private var items: some View {
         // The first screenful comes in one after another; the rest are there.
         let order = Dictionary(rows.prefix(10).enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let endID = endID
         return LazyVStack(spacing: card == nil ? 8 : 14) {
             if let header, query.isEmpty, !isSelecting {
                 header
@@ -211,14 +219,10 @@ struct PlainList<RowMenu: View>: View {
                     .transition(.opacity)
             }
             ForEach(rows) { row in
-                PlainItem(row: row, pick: pick,
+                PlainCell(row: row, order: order[row.id], hasArrived: hasArrived || !cascades,
                           isTicked: isSelecting ? selection?.contains(row.id) : nil,
-                          onOpen: open, onFavourite: onFavourite, card: card)
-                    .modifier(Cascade(order: order[row.id], hasArrived: hasArrived || !cascades))
-                    .contentShape(.contextMenuPreview, .rect(cornerRadius: card == nil ? 14 : Theme.Radius.hero, style: .continuous))
-                    .contextMenu { rowMenu(row.id) }
-                    .sweepRow(row.id, in: sweep)
-                    .scrollsInAndOut()
+                          isCard: card != nil, pick: pick, sweep: sweep, actions: actions)
+                    .equatable()
                     .transition(.asymmetric(insertion: .scale(scale: 0.92).combined(with: .opacity),
                                             removal: .opacity))
                     .onAppear {
@@ -239,6 +243,54 @@ struct PlainList<RowMenu: View>: View {
 @Observable
 private final class IndexPick {
     var rowID: String?
+}
+
+/// What a list's items do when they're touched.
+private final class PlainActions<RowMenu: View> {
+    var open: (String) -> Void = { _ in }
+    var favourite: ((String) -> Void)?
+    var card: ((String, Bool?) -> AnyView)?
+    var menu: ((String) -> RowMenu)?
+}
+
+/// An item and everything the list puts on it. Drawn again only when what it
+/// shows has changed, so one star in a list of thousands redraws one row.
+private struct PlainCell<RowMenu: View>: View, Equatable {
+    let row: PlainRow
+    let order: Int?
+    let hasArrived: Bool
+    /// While selecting, whether this one is ticked.
+    let isTicked: Bool?
+    let isCard: Bool
+    let pick: IndexPick
+    let sweep: SweepRows
+    let actions: PlainActions<RowMenu>
+
+    static func == (a: Self, b: Self) -> Bool {
+        // A card draws more than its row says.
+        !a.isCard && !b.isCard && a.row == b.row && a.isTicked == b.isTicked
+            && a.order == b.order && a.hasArrived == b.hasArrived
+    }
+
+    var body: some View {
+        PlainItem(row: row, pick: pick, isTicked: isTicked,
+                  onOpen: { actions.open($0) },
+                  onFavourite: actions.favourite == nil ? nil : { actions.favourite?($0) },
+                  card: actions.card)
+            .modifier(Cascade(order: order, hasArrived: hasArrived))
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: isCard ? Theme.Radius.hero : 14, style: .continuous))
+            .contextMenu { PlainMenu(id: row.id, actions: actions) }
+            .sweepRow(row.id, in: sweep)
+            .scrollsInAndOut()
+    }
+}
+
+/// What holding an item offers, put together as it's held.
+private struct PlainMenu<RowMenu: View>: View {
+    let id: String
+    let actions: PlainActions<RowMenu>
+
+    var body: some View { actions.menu?(id) }
 }
 
 /// Brings an item up into place a beat after the one above it. Without an
@@ -522,7 +574,7 @@ private struct PlainItem: View {
 
     private var line: some View {
         PlainLine(title: row.title, detail: row.detail) {
-            HaloMark(text: row.title, symbol: row.symbol, isPicked: pick.rowID == row.id)
+            PlainMark(row: row, pick: pick)
                 // Ruled out: still on the list, no longer lit.
                 .saturation(row.status == .invalid ? 0 : 1)
                 .opacity(row.status == .invalid ? 0.45 : 1)
@@ -554,5 +606,16 @@ private struct PlainItem: View {
             }
         }
         .padding(.vertical, 12)
+    }
+}
+
+/// An item's mark, apart from its line so the A–Z slider going by lights it up
+/// without drawing the rest again.
+private struct PlainMark: View {
+    let row: PlainRow
+    let pick: IndexPick
+
+    var body: some View {
+        HaloMark(text: row.title, symbol: row.symbol, isPicked: pick.rowID == row.id)
     }
 }

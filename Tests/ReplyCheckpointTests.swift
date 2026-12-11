@@ -102,7 +102,6 @@ struct ReplyCheckpointTests {
         log.keepOnly(second.id)
         expect(log.records.map(\.id), [second.id], "once it finishes, it replaces the one before")
         expect(log.records.first?.steps.count, 1, "a step is recorded")
-        expect(log.records.first?.duration, 12, "…and how long it took")
         for _ in 0..<5 { log.begin(ReplyCheckRecord(startedAt: hour, readFrom: nil)) }
         expect(log.records.count, ReplyCheckLog.limit, "never more than \(ReplyCheckLog.limit) kept")
         let logFile = JSONFile<ReplyCheckLog>(name: "reply-checks-a@x.com.json", directory: folder)

@@ -119,7 +119,7 @@ struct CompanyListView: View {
             .selectionActions(
                 selection,
                 // Every company there is isn't something to act on in one tap.
-                all: showsIndex ? [] : companies.map(\.id),
+                all: showsIndex || !selection.isSelecting ? [] : companies.map(\.id),
                 noun: SelectionNoun(singular: "company", plural: "companies"),
                 confirmingDelete: $confirmingDelete,
                 deleteMessage: Self.deleteWarning(many: true),

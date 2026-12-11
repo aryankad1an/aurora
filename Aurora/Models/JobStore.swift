@@ -34,7 +34,13 @@ final class JobStore {
     /// The Activity feed: every contact the user has sent to, newest first.
     /// Loaded from the send history, so it's independent of which companies are
     /// favourites.
-    private(set) var activity: [ActivityEntry] = []
+    private(set) var activity: [ActivityEntry] = [] {
+        didSet { activityText = nil }
+    }
+    /// What a search finds each of `activity` by, folded as the first letter
+    /// is typed and kept until the feed changes: a history of thousands is too
+    /// much to fold again on every keystroke.
+    @ObservationIgnored private var activityText: [String]?
     /// True while the feed is being built. It's the slowest part of a load — a
     /// request per fifty people mailed, six seconds on a long history — and only the
     /// Activity shows it, so it's built after the rest has been shown.
@@ -1024,7 +1030,7 @@ final class JobStore {
         let refreshedDetached = (await detached).filter { !catalogIDs.contains($0.key) }
         let refreshedSearch = await search
         let refreshedCounts = await counts
-        let firstIndex = await index
+        let firstIndex: [CatalogEntry]? = if let rows = await index { await Self.list(rows, sends: sends) } else { nil }
 
         // Server is the source of truth for membership; mirror it into the cache.
         trackedByEmail[email] = companies.map(\.id)
@@ -1041,7 +1047,7 @@ final class JobStore {
         if !refreshedCounts.isEmpty { scopeCounts = refreshedCounts }
         apply(sends: sends)
         if let firstIndex {
-            self.catalog = CatalogEntry.list(firstIndex, replied: repliedContactIDs)
+            self.catalog = firstIndex
         }
         rebuildActivity(from: sends)
         lastLoadFailed = false
@@ -1050,18 +1056,23 @@ final class JobStore {
         if firstIndex == nil { refreshCatalog() }
     }
 
-    private var repliedContactIDs: Set<String> {
-        Set(latestSendByContact.filter { $0.value.hasReplied }.keys)
+    /// The index in the list's order, sorted off the main thread.
+    nonisolated private static func list(_ rows: [CatalogRow], sends: [MailSend]) async -> [CatalogEntry] {
+        await Task.detached(priority: .userInitiated) {
+            // Each contact's latest send is its first: they come newest first.
+            let latest = Dictionary(sends.map { ($0.contactID, $0) }, uniquingKeysWith: { latest, _ in latest })
+            return CatalogEntry.list(rows, replied: Set(latest.filter { $0.value.hasReplied }.keys))
+        }.value
     }
 
     /// Fetch the A–Z index again in the background. Best-effort: a failed
     /// fetch leaves the last one showing.
     private func refreshCatalog() {
         catalogTask?.cancel()
-        let replied = repliedContactIDs
+        let sends = sends
         catalogTask = Task {
             guard let rows = try? await SupabaseAPI.fetchCatalogIndex() else { return }
-            let entries = await Task.detached { CatalogEntry.list(rows, replied: replied) }.value
+            let entries = await Self.list(rows, sends: sends)
             guard !Task.isCancelled else { return }
             if catalog != entries { catalog = entries }
         }
@@ -1170,6 +1181,17 @@ final class JobStore {
         rebuildActivity(from: sends)
     }
 
+    /// The feed's mails that `search` finds, newest first.
+    func activity(matching search: SearchQuery) -> [ActivityEntry] {
+        let entries = activity
+        let text = activityText ?? entries.map { entry in
+            SearchQuery.haystack([entry.company, entry.contact.name, entry.contact.email,
+                                  entry.contact.position, entry.contact.sentSubject])
+        }
+        activityText = text
+        return zip(entries, text).compactMap { search.matches(folded: $1) ? $0 : nil }
+    }
+
     /// Build the Activity feed from the send history in the background. A newer
     /// build replaces one still running, and a failed one leaves the feed as it was.
     private func rebuildActivity(from sends: [MailSend]) {
@@ -1188,7 +1210,7 @@ final class JobStore {
             // Activity is built from the send history (not the tracked list), so
             // unfavouriting a company leaves its sent records here untouched, and
             // every send — including repeats to the same contact — is its own row.
-            if let entries { self.activity = entries.sorted { Self.newestFirst($0, $1) } }
+            if let entries { self.activity = entries }
             self.isLoadingActivity = false
         }
     }
@@ -1223,15 +1245,6 @@ final class JobStore {
     func lookUpNames() async {
         let emails = jobs.flatMap(\.contacts).filter(\.needsNameLookup).map(\.email)
         await MailboxNames.shared.lookUp(emails, accepting: RecipientName.isPersonEntry)
-    }
-
-    private static func newestFirst(_ a: ActivityEntry, _ b: ActivityEntry) -> Bool {
-        switch (a.date, b.date) {
-        case let (l?, r?): return l > r
-        case (_?, nil): return true
-        case (nil, _?): return false
-        case (nil, nil): return a.company.localizedCaseInsensitiveCompare(b.company) == .orderedAscending
-        }
     }
 
     // MARK: - Catalog paging
@@ -1476,8 +1489,9 @@ final class JobStore {
         let entries = try await contactDirectory()
         guard let source = directory else { return Self.fold(entries.map { ($0.companyID, $0.contact.searchFields) }) }
         if let cached = directoryIndex, cached.source == source { return await cached.index.value }
-        let fields = entries.map { ($0.companyID, $0.contact.searchFields) }
-        let index = Task.detached(priority: .userInitiated) { Self.fold(fields) }
+        let index = Task.detached(priority: .userInitiated) {
+            Self.fold(entries.map { ($0.companyID, $0.contact.searchFields) })
+        }
         directoryIndex = (source, index)
         return await index.value
     }

@@ -219,7 +219,7 @@ final class SendLiveActivity {
         }
         return .init(phase: phase, title: batch.liveCompany, sent: batch.sent, failed: batch.failed,
                      total: batch.mails.count, recipient: current?.displayName,
-                     recipientEmail: current?.recipient, company: current?.company,
+                     company: current?.company,
                      resumesAt: cooldown?.until, note: cooldown.map { _ in "Gmail asked to slow down" } ?? step,
                      batchID: batch.id.uuidString)
     }
@@ -228,13 +228,13 @@ final class SendLiveActivity {
         let next = batch.mails.first(where: \.status.isWaiting)
         return .init(phase: batch.resumeAt != nil ? .waiting : .paused, title: batch.liveCompany,
                      sent: batch.sent, failed: batch.failed, total: batch.mails.count,
-                     recipient: next?.displayName, recipientEmail: next?.recipient, company: next?.company,
+                     recipient: next?.displayName, company: next?.company,
                      resumesAt: batch.resumeAt, note: batch.stopNote, batchID: batch.id.uuidString)
     }
 
     private static func state(scheduled batch: MailBatch) -> SendActivityAttributes.ContentState {
         .init(phase: .scheduled, title: batch.companiesLabel, sent: batch.sent, failed: batch.failed,
-              total: batch.mails.count, recipient: nil, recipientEmail: nil, company: nil,
+              total: batch.mails.count, recipient: nil, company: nil,
               resumesAt: nil, note: nil, batchID: batch.id.uuidString, startsAt: batch.scheduledFor)
     }
 
@@ -243,7 +243,7 @@ final class SendLiveActivity {
         guard let outcome = queue.outcome, let batch = queue.batch(outcome.batchID) else { return nil }
         return .init(phase: outcome.isPaused ? .paused : .done, title: batch.companiesLabel,
                      sent: batch.sent, failed: batch.failed, total: batch.mails.count,
-                     recipient: nil, recipientEmail: nil, company: nil,
+                     recipient: nil, company: nil,
                      resumesAt: batch.resumeAt, note: batch.stopNote, batchID: batch.id.uuidString,
                      bounced: outcome.bounced)
     }

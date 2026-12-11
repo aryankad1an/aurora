@@ -394,12 +394,9 @@ final class VaultStore {
     /// one: every contact is sealed again under a new key, which only the new
     /// private key opens. They see the code's contacts go until they're given
     /// the new private key.
-    func changePrivateKey(current: String, new: String) async throws {
-        try await changePrivateKey(proof: .currentKey(current), new: new)
-    }
-
-    /// The same change, proven by the current key or by the recovery phrase.
-    /// The phrase works because it opens the account key, which already holds
+    ///
+    /// It's proven by the current key or by the recovery phrase. The phrase
+    /// works because it opens the account key, which already holds
     /// this account's way into its vault: the old private key is never needed
     /// to re-seal the contacts, only to show the change is wanted.
     func changePrivateKey(proof: KeyChangeProof, new: String) async throws {

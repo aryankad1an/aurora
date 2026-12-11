@@ -3,7 +3,7 @@ import Foundation
 /// How a company has been seen taking on freshers. The raw values are the ones
 /// the Fresher Hiring Ledger uses, stored as-is in `companies.hiring_routes` and
 /// `company_sources.route`.
-enum HiringRoute: String, CaseIterable, Identifiable, Hashable {
+nonisolated enum HiringRoute: String, CaseIterable, Identifiable, Hashable {
     case offCampusHire = "off_campus_hire_or_interview"
     case offCampusOpening = "off_campus_opening"
     case routeUnclear = "route_unclear"
@@ -65,18 +65,10 @@ enum HiringRoute: String, CaseIterable, Identifiable, Hashable {
 /// The one bucket a company falls in, from the strongest route it has: any
 /// off-campus evidence wins, then an unclear route, then campus or intern only.
 /// Stored in `companies.route_category` so the catalog can be filtered by it.
-enum RouteCategory: String, CaseIterable, Hashable {
+nonisolated enum RouteCategory: String, CaseIterable, Hashable {
     case offCampus = "off_campus"
     case unclear = "route_unclear"
     case campusOrIntern = "on_campus_or_intern_only"
-
-    var title: String {
-        switch self {
-        case .offCampus: "Off-campus"
-        case .unclear: "Route unclear"
-        case .campusOrIntern: "Campus or intern only"
-        }
-    }
 
     /// The category a set of routes adds up to, or nil for none.
     static func of(_ routes: [HiringRoute]) -> RouteCategory? {

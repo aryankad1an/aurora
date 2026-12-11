@@ -30,7 +30,7 @@ struct WidgetSnapshotTests {
     static func snapshot(sent: [Int] = Array(1...14), replies: [Int] = Array(repeating: 0, count: 14),
                          latest: [WidgetSnapshot.Reply] = []) -> WidgetSnapshot {
         WidgetSnapshot(day: calendar.startOfDay(for: day(0)), sent: sent, replies: replies,
-                       mailsSent: 105, peopleMailed: 100, peopleReplied: 20,
+                       peopleMailed: 100, peopleReplied: 20,
                        streak: 4, streakEnd: calendar.startOfDay(for: day(0)),
                        latestReplies: latest, next: nil, waiting: 0, bounced: 0, tracked: 3)
     }
