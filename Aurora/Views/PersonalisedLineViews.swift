@@ -41,7 +41,8 @@ struct PersonalisedLineCard: View {
     }
 }
 
-/// Where the line is written: by hand in the box, or by Generate under it.
+/// Where the line is written: typed or pasted in, or by writing help, behind the
+/// sparkles.
 struct PersonalisedLineSheet: View {
     let company: String
     /// What's known about it, for writing help.
@@ -54,7 +55,7 @@ struct PersonalisedLineSheet: View {
     @State private var saved = ""
     @State private var loaded = false
     @State private var aiFlash = 0
-    @State private var help = WritingHelp()
+    @FocusState private var focused: Bool
 
     /// Where the line goes: the first template with a place for it, so the
     /// model can write it to fit there.
@@ -75,6 +76,7 @@ struct PersonalisedLineSheet: View {
                 Section {
                     TextEditor(text: $text)
                         .writingToolsBehavior(.disabled)
+                        .focused($focused)
                         .frame(minHeight: 180)
                         .aiAppliedFlash(trigger: aiFlash, cornerRadius: 8,
                                         inset: EdgeInsets(top: -4, leading: -4, bottom: -4, trailing: -4))
@@ -91,7 +93,7 @@ struct PersonalisedLineSheet: View {
                     HStack {
                         Text("Your line")
                         Spacer()
-                        WritingUndoButton(text: $text, help: help)
+                        WritingHelpButton(text: $text, place: place) { aiFlash += 1 }
                             .font(.body.weight(.semibold))
                             .textCase(nil)
                     }
@@ -99,10 +101,6 @@ struct PersonalisedLineSheet: View {
                     Text("Fills the Company line in a template. Kept on this phone.")
                 }
             }
-            .safeAreaBar(edge: .bottom) {
-                WritingHelpPanel(text: $text, place: place, help: help) { aiFlash += 1 }
-            }
-            .onDisappear { help.stop() }
             .navigationTitle(company)
             .navigationBarTitleDisplayMode(.inline)
             .discardableEdits(hasChanges)
@@ -121,6 +119,7 @@ struct PersonalisedLineSheet: View {
                 loaded = true
                 saved = lines.line(for: company)
                 text = saved
+                if saved.isEmpty { focused = true }
             }
         }
     }

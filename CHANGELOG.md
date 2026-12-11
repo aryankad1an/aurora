@@ -5,7 +5,7 @@
 - New black design and app icon, with Companies, Activity, Templates and
   Settings as tabs.
 - Placeholders show as chips in templates instead of `{Receiver-Name}`.
-- Writing help is one Generate button and a field to make it specific.
+- Writing help is one Generate with AI button and a field to make it specific.
 - Generated company lines are about the company, instead of the same sentence
   with the name changed.
 - Animation settings: speed, motion blur and curve.

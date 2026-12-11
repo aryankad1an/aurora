@@ -2,8 +2,8 @@ import SwiftUI
 
 // MARK: - Writing help's look
 //
-// Text the model is reading shimmers, and a ring of the northern lights turns
-// around text it has just changed. Both hold still when Reduce Motion is on, and none of it blurs — a blur redrawn every frame
+// The northern lights drift slowly behind the Generate button, and a ring of them
+// turns around text the model has just changed. Both hold still when Reduce Motion is on, and none of it blurs — a blur redrawn every frame
 // is the cost the rest of the app's motion avoids (see LiquidMotion.swift).
 
 enum AIStyle {
@@ -12,6 +12,39 @@ enum AIStyle {
 
     static func gradient(angle: Angle = .zero) -> AngularGradient {
         AngularGradient(colors: colors + [colors[0]], center: .center, angle: angle)
+    }
+}
+
+/// The northern lights seen through a dark sky, drifting slowly: the Generate
+/// button's fill. Dim enough for white words to read on every part of it.
+struct AuroraFill: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let colors: [Color] = {
+        let sky = Color(white: 0.09)
+        let l = AIStyle.colors
+        func dim(_ color: Color, _ amount: Double) -> Color { sky.mix(with: color, by: amount) }
+        return [dim(l[0], 0.22), dim(l[1], 0.12), dim(l[2], 0.28),
+                dim(l[0], 0.42), dim(l[1], 0.48), dim(l[2], 0.46),
+                dim(l[1], 0.16), dim(l[2], 0.22), dim(l[0], 0.14)]
+    }()
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+            let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
+            MeshGradient(width: 3, height: 3, points: Self.points(at: t), colors: Self.colors)
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// Waves of different lengths, so the drift never visibly repeats.
+    private static func points(at t: Double) -> [SIMD2<Float>] {
+        func wave(_ period: Double, _ size: Double) -> Float { Float(sin(t / period * 2 * .pi) * size) }
+        return [
+            [0, 0], [0.5 + wave(7, 0.22), 0], [1, 0],
+            [0, 0.5 + wave(6, 0.25)], [0.5 + wave(8.5, 0.28), 0.5 + wave(5.5, 0.2)], [1, 0.5 + wave(7.5, 0.25)],
+            [0, 1], [0.5 + wave(9, -0.22), 1], [1, 1],
+        ]
     }
 }
 

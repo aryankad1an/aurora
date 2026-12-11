@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Writing help: Generate, and a field to make what it writes specific. The
+/// Writing help: Generate with AI, and a field to make what it writes specific. The
 /// answer goes straight into `text`, with `WritingUndoButton` to take it back.
-struct WritingHelpPanel: View {
+private struct WritingHelpPanel: View {
     @Binding var text: String
     let place: WritingPlace
     @Bindable var help: WritingHelp
@@ -33,9 +33,13 @@ struct WritingHelpPanel: View {
                         .fontWeight(.semibold)
                         .contentTransition(.opacity)
                 }
-                .frame(maxWidth: .infinity, minHeight: 34)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background { AuroraFill().clipShape(.capsule) }
+                .overlay { Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 1) }
+                .contentShape(.capsule)
             }
-            .primaryButton()
+            .buttonStyle(BouncyPress(scale: 0.97))
             .accessibilityLabel(help.isWorking ? "Stop writing" : label)
         }
         .padding(.horizontal, Theme.Space.gutter)
@@ -52,7 +56,7 @@ struct WritingHelpPanel: View {
 
     private var label: String {
         if help.isWorking { return "Stop" }
-        return isConnected ? "Generate" : "Connect \(ShortcutsWriter.shortcutName)"
+        return isConnected ? "Generate with AI" : "Connect \(ShortcutsWriter.shortcutName)"
     }
 
     private func act() {
@@ -69,7 +73,7 @@ struct WritingHelpPanel: View {
 }
 
 /// Takes back what writing help last wrote, until the text is edited.
-struct WritingUndoButton: View {
+private struct WritingUndoButton: View {
     @Binding var text: String
     let help: WritingHelp
 
@@ -91,8 +95,8 @@ struct WritingUndoButton: View {
     }
 }
 
-/// The sparkles button, for editors with no room to keep the panel on screen:
-/// it opens in a small sheet, which closes when the answer is in.
+/// The sparkles button beside an editor: it opens writing help in a small sheet,
+/// which closes when the answer is in.
 struct WritingHelpButton: View {
     @Binding var text: String
     let place: WritingPlace
