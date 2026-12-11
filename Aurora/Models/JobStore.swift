@@ -25,7 +25,11 @@ final class JobStore {
     /// Every company with people on file, A to Z: what the main list shows.
     /// Fetched behind each load, and empty until the first one is in, or when
     /// it couldn't be fetched, which leaves the list to the pages.
-    private(set) var catalog: [CatalogEntry] = []
+    private(set) var catalog: [CatalogEntry] = [] {
+        didSet { catalogText = nil }
+    }
+    /// Each of `catalog`'s names, folded for search.
+    @ObservationIgnored private var catalogText: [String]?
     @ObservationIgnored private var catalogTask: Task<Void, Never>?
     /// Companies opened directly (a deep link, an Activity row) that sit beyond
     /// the catalog pages loaded so far. Kept apart from `allCompanies` so the
@@ -49,6 +53,9 @@ final class JobStore {
     /// This user's raw send rows, kept so reply syncing can work out which sends
     /// still need a thread id or a reply check.
     private(set) var sends: [MailSend] = []
+    /// Sends just recorded here, in case a read of the history that set off
+    /// before them lands after.
+    @ObservationIgnored private var justRecorded: [MailSend] = []
     private(set) var isLoading = false
     /// True when the last full load failed, so an empty list can say it couldn't
     /// be fetched rather than that there's nothing in it.
@@ -116,7 +123,9 @@ final class JobStore {
     private var searchQuery = ""
 
     /// The connected Gmail address whose data we show. Set on sign-in.
-    var userEmail: String?
+    var userEmail: String? {
+        didSet { if userEmail != oldValue { justRecorded = [] } }
+    }
 
     // MARK: - Contact directory
 
@@ -130,6 +139,16 @@ final class JobStore {
     /// thread once per directory fetch rather than re-folded per keystroke.
     @ObservationIgnored private var directoryIndex: (source: Task<[(companyID: String, contact: Contact)], Error>,
                                                      index: Task<[(companyID: String, text: String)], Never>)?
+
+    // MARK: - Companies on their way
+
+    /// Companies on screen in the list, fetched before they're tapped so one
+    /// opens at once. Only until anything changes.
+    @ObservationIgnored private var warmed: [String: (company: Job, fetched: Date)] = [:]
+    @ObservationIgnored private var warming: [String] = []
+    @ObservationIgnored private var warmTask: Task<Void, Never>?
+    /// Bumped as `warmed` is emptied: one fetched before that stays out of it.
+    @ObservationIgnored private var warmGeneration = 0
 
     /// Told the old and new name when a company is renamed (an edit, or the undo
     /// of one), so what's filed under the name — the personalised line — follows.
@@ -222,10 +241,70 @@ final class JobStore {
     @discardableResult
     func loadCompanyIfNeeded(id: String) async -> Job? {
         if let existing = company(id: id) { return existing }
-        guard let fetched = try? await SupabaseAPI.fetchCompany(id: id) else { return nil }
+        let fetched: Job
+        if let held = warmed[id], held.fetched > .now.addingTimeInterval(-300) {
+            fetched = held.company
+        } else if let found = try? await SupabaseAPI.fetchCompany(id: id) {
+            fetched = found
+        } else {
+            return nil
+        }
         let company = Self.overlaying(latestSendByContact, onto: fetched)
         detachedCompanies[id] = company
         return company
+    }
+
+    /// The companies with these ids, by name, the ones not in memory fetched
+    /// together. Ones that can't be are left out.
+    func loadCompanies(_ ids: Set<String>) async -> [Job] {
+        let missing = ids.filter { company(id: $0) == nil }
+        let fetched = await Self.refetch(missing) ?? [:]
+        if !fetched.isEmpty {
+            let byContact = latestSendByContact
+            detachedCompanies.merge(fetched.mapValues { Self.overlaying(byContact, onto: $0) }) { _, new in new }
+        }
+        return ids.compactMap(company(id:)).sortedByName()
+    }
+
+    /// A company has come on screen in the list: have it ready to open. The
+    /// ones there as the scrolling stops are fetched together.
+    func warm(_ id: String) {
+        guard warmed[id] == nil, company(id: id) == nil else { return }
+        warming.removeAll { $0 == id }
+        warming = warming.suffix(19) + [id]
+        warmTask?.cancel()
+        warmTask = Task {
+            guard await Task.debounce(.milliseconds(200)) else { return }
+            let ids = Set(warming)
+            warming = []
+            let generation = warmGeneration
+            // Apart from this task, which the next one to come on screen ends.
+            Task {
+                guard let found = try? await SupabaseAPI.companies(ids: ids), warmGeneration == generation else { return }
+                if warmed.count > 200 { warmed = [:] }
+                for company in found { warmed[company.id] = (company, .now) }
+            }
+        }
+    }
+
+    /// Something changed: what was fetched ahead may be out of date.
+    private func dropWarm() {
+        warmGeneration &+= 1
+        warmed = [:]
+    }
+
+    /// What a company is called, as soon as the list knows it.
+    func companyName(id: String) -> String? {
+        company(id: id)?.company ?? catalog.first { $0.id == id }?.name
+    }
+
+    /// Every company with people on file whose name `search` finds, A to Z, the
+    /// first `limit` of them: what a search shows while the server looks.
+    func catalog(matching search: SearchQuery, limit: Int = SupabaseAPI.defaultPageSize) -> [CatalogEntry] {
+        let entries = catalog
+        let text = catalogText ?? entries.map(\.name.searchFolded)
+        catalogText = text
+        return Array(zip(entries, text).lazy.filter { search.matches(folded: $1) }.map(\.0).prefix(limit))
     }
 
     /// Search the full catalog on Supabase for companies matching `query` (by name,
@@ -250,7 +329,7 @@ final class JobStore {
         // A newer search keeps the spinner; one cancelled because the search
         // went away (the screen closed) must not leave it spinning.
         defer { if searchGeneration == generation { isSearchingServer = false } }
-        guard await Task.debounce(.milliseconds(250)) else { return }
+        guard await Task.debounce(.milliseconds(150)) else { return }
 
         do {
             var results = try await serverSearch(trimmed)
@@ -387,12 +466,15 @@ final class JobStore {
     /// empty, or the mailbox copied over. Fetched by id, since a mailed
     /// contact's company may not be loaded.
     private func mailedContactsWithoutNames() async -> [Contact] {
-        let ids = Array(Set(sends.map(\.contactID))).sorted()
-        guard !ids.isEmpty, let contacts = try? await SupabaseAPI.fetchContacts(ids: ids) else { return [] }
-        return contacts.filter { contact in
+        func isUnnamed(_ contact: Contact) -> Bool {
             let name = contact.name.trimmingCharacters(in: .whitespacesAndNewlines)
             return contact.isMailable && (name.isEmpty || RecipientName.isMailboxCopy(name, of: contact.email))
         }
+        // The feed knows nearly everyone's name already: only the rest are fetched.
+        let named = Set(activity.lazy.map(\.contact).filter { !isUnnamed($0) }.map(\.id))
+        let ids = Set(sends.map(\.contactID)).subtracting(named).sorted()
+        guard !ids.isEmpty, let contacts = try? await SupabaseAPI.fetchContacts(ids: ids) else { return [] }
+        return contacts.filter(isUnnamed)
     }
 
     /// Save a name to each of `contacts` that their own reply or this account's
@@ -403,7 +485,7 @@ final class JobStore {
         for send in sends where send.replyFrom != nil && replyFrom[send.contactID] == nil {
             replyFrom[send.contactID] = send.replyFrom
         }
-        var named = 0
+        var named: [Contact] = []
         for contact in contacts where contact.isOwned {
             let entries = [replyFrom[contact.id], MailboxNames.shared.entry(for: contact.email)].compactMap { $0 }
             guard let name = entries.lazy.compactMap({ RecipientName.fullName(in: $0, for: contact.email) }).first
@@ -412,13 +494,13 @@ final class JobStore {
             renamed.name = name
             do {
                 try await SupabaseAPI.updateContact(renamed)
-                named += 1
+                named.append(renamed)
             } catch {
                 continue  // tried again on the next check
             }
         }
-        if named > 0 { directory = nil }
-        return named
+        fileInDirectory(named)
+        return named.count
     }
 
     /// Check every recent mail for a bounce (`ReplySync.checkBounces`).
@@ -485,9 +567,7 @@ final class JobStore {
 
     // MARK: - Catalog mutations (shared, upstream — change the DB for everyone)
 
-    /// Create a company with everything the form was given. A new company belongs
-    /// in the sorted catalog, which only a reload can place, so it's fetched again
-    /// quietly; the screen it was made from stays usable meanwhile.
+    /// Create a company with everything the form was given.
     func createCompany(_ details: CompanyDetails) async {
         let details = details.trimmed
         guard !details.name.isEmpty else { return }
@@ -499,9 +579,16 @@ final class JobStore {
             return
         }
         if !details.links.isEmpty { await writeCompanyLinks(companyID: id, links: details.links) }
-        await reloadQuietly()
+        await showNewCompany(id)
         warnIfDomainsDropped(details.domains)
         warnIfFresherDetailsDropped(details, previous: nil)
+    }
+
+    /// Show a company just created. It belongs in the sorted catalog, which only
+    /// a reload can place, so that follows behind.
+    private func showNewCompany(_ id: String) async {
+        await loadCompanyIfNeeded(id: id)
+        Task { await reloadQuietly() }
     }
 
     /// Save a catalog company's details (upstream, for everyone), with a short
@@ -601,7 +688,7 @@ final class JobStore {
         }
         if let oldName, oldName != details.name {
             onRename?(oldName, details.name)
-            await reloadQuietly()
+            Task { await reloadQuietly() }
         } else {
             await refreshCompanies([id])
         }
@@ -688,29 +775,29 @@ final class JobStore {
                 // The database can't see addresses any more, so it can't refuse
                 // a second copy of one; this account's view of the company can.
                 let address = contact.email.lowercased()
-                if !address.isEmpty, try await contactDirectory().contains(where: {
-                    $0.companyID == job.id && $0.contact.email.lowercased() == address
-                }) {
+                if !address.isEmpty, let held = try await SupabaseAPI.fetchCompany(id: job.id)?.contacts,
+                   held.contains(where: { $0.email.lowercased() == address }) {
                     throw SupabaseError.duplicateContact
                 }
-                _ = try await SupabaseAPI.addContact(companyID: job.id, contact: contact)
-                directory = nil
+                let id = try await SupabaseAPI.addContact(companyID: job.id, contact: contact)
+                fileInDirectory(contact, id: id, companyID: job.id)
+                await refreshCompanies([job.id])
                 if let domain, !job.domains.contains(domain) {
                     let owners = try await SupabaseAPI.companies(forDomain: domain,
                                                                  contactCompanyIDs: await companyIDs(withContactsAt: domain))
                     if owners.allSatisfy({ $0.id == job.id }) {
                         try await SupabaseAPI.setDomains(companyID: job.id, domains: job.domains + [domain])
+                        if !SupabaseAPI.domainsColumnMissing {
+                            forHeld(where: { $0.id == job.id }) { if !$0.domains.contains(domain) { $0.domains.append(domain) } }
+                        }
                     }
                 }
-                await refreshCompanies([job.id])
             case .new(let name):
                 let id = try await SupabaseAPI.addCompany(name: name, sector: nil,
                                                           domains: domain.map { [$0] } ?? [])
-                _ = try await SupabaseAPI.addContact(companyID: id, contact: contact)
-                directory = nil
-                // A company that didn't exist: it belongs in the sorted catalog, which
-                // only a reload can place.
-                await reloadQuietly()
+                let contactID = try await SupabaseAPI.addContact(companyID: id, contact: contact)
+                fileInDirectory(contact, id: contactID, companyID: id)
+                await showNewCompany(id)
             }
         } catch {
             report(error)
@@ -741,7 +828,8 @@ final class JobStore {
         changeContacts([contact.id]) { $0.takeDetails(from: contact) }
         do {
             try await SupabaseAPI.updateContact(contact)
-            directory = nil
+            fileInDirectory([contact])
+            dropWarm()
             return true
         } catch {
             if let previous { changeContacts([contact.id]) { $0.takeDetails(from: previous) } }
@@ -766,6 +854,7 @@ final class JobStore {
         changeContacts(touched) { $0.isValid = isValid }
         do {
             try await SupabaseAPI.setContactValidity(ids: ids, isValid: isValid)
+            dropWarm()
             return true
         } catch {
             changeContacts(touched) { if let old = before[$0.id] { $0.isValid = old.isValid } }
@@ -785,11 +874,14 @@ final class JobStore {
     func deleteContacts(_ contacts: [Contact]) async {
         let ids = contacts.filter(\.isDeletable).map(\.id)
         guard !ids.isEmpty else { return }
-        removeContacts(Set(ids))
-        directory = nil
+        let doomed = Set(ids)
+        removeContacts(doomed)
+        changeDirectory { $0.removeAll { doomed.contains($0.contact.id) } }
         do {
             try await SupabaseAPI.deleteContacts(ids: ids)
+            dropWarm()
         } catch {
+            directory = nil
             report(error)
             await reloadQuietly()
         }
@@ -803,27 +895,47 @@ final class JobStore {
     /// left the send screen. Raising the app-wide "Saving…" block there would freeze
     /// whatever they'd moved on to, for a write they didn't ask for and aren't
     /// waiting on — the exact thing sending in the background is meant to avoid.
-    /// The reload still happens, so the UI catches up; it just does it quietly.
     ///
     /// - Returns: whether the sends were recorded. A reload that fails afterwards
     ///   doesn't count against it — recording them again would duplicate them.
     @discardableResult
     func markContactsSent(_ records: [Contact.ID: SentMail]) async -> Bool {
         guard !records.isEmpty, let email = userEmail else { return false }
+        let recorded: [MailSend]
         do {
-            try await SupabaseAPI.recordSends(userEmail: email, records: records, at: Date())
+            recorded = try await SupabaseAPI.recordSends(userEmail: email, records: records, at: Date())
         } catch {
             report(error)
             return false
         }
-        // Only the sends changed, so only they are fetched again: the whole catalog
-        // came with every few mails of a background run, a second or more each time.
+        // Added to the history as it stands: reading all of it again came with
+        // every few mails of a background run.
+        if hasLoaded {
+            add(recorded: recorded)
+            return true
+        }
         do {
             try await reloadSendsOnly()
         } catch {
             report(error)
         }
         return true
+    }
+
+    /// Put sends just recorded at the top of the history and the feed, and on
+    /// the contacts they went to.
+    private func add(recorded: [MailSend]) {
+        justRecorded += recorded
+        sends = recorded + sends
+        let byContact = Dictionary(recorded.map { ($0.contactID, $0) }, uniquingKeysWith: { latest, _ in latest })
+        forHeld(where: { $0.contacts.contains { byContact[$0.id] != nil } }) {
+            $0 = Self.overlaying(byContact, onto: $0)
+        }
+        let held = heldInfo(Set(byContact.keys))
+        // A feed being built was begun without these, and someone held nowhere
+        // has to be fetched: it's built again, with them.
+        guard !isLoadingActivity, held.count == byContact.count else { return rebuildActivity(from: sends, keepingFeed: true) }
+        activity = recorded.compactMap { send in held[send.contactID].map { SupabaseAPI.entry(for: send, to: $0) } } + activity
     }
 
     // MARK: - Hiring sources (shared, upstream)
@@ -1015,7 +1127,8 @@ final class JobStore {
         let needsIndex = self.catalog.isEmpty
         async let index = needsIndex ? try? SupabaseAPI.fetchCatalogIndex() : nil
         async let history = SupabaseAPI.fetchSends(userEmail: email, limit: 0)
-        async let detached = Self.refetch(Array(detachedCompanies.keys))
+        let detachedIDs = Set(detachedCompanies.keys)
+        async let detached = Self.refetch(detachedIDs)
         async let search: [Job] = query.isEmpty
             ? [] : ((try? await SupabaseAPI.searchCompanies(query: query,
                                                              contactCompanyIDs: await companyIDs(withContactsMatching: query)))
@@ -1025,9 +1138,9 @@ final class JobStore {
         let all = try await catalog
         let sends = try await history
         // Detached companies the catalog pages now cover are dropped from the
-        // side table; one that came back nil was deleted (e.g. merged away).
+        // side table; one that didn't come back was deleted (e.g. merged away).
         let catalogIDs = Set(all.map(\.id))
-        let refreshedDetached = (await detached).filter { !catalogIDs.contains($0.key) }
+        let refreshedDetached = await detached
         let refreshedSearch = await search
         let refreshedCounts = await counts
         let firstIndex: [CatalogEntry]? = if let rows = await index { await Self.list(rows, sends: sends) } else { nil }
@@ -1040,16 +1153,22 @@ final class JobStore {
 
         // Assign everything together at the end, so no screen ever renders a
         // half-reloaded mix of new companies and old sent state.
+        dropWarm()
         jobs = companies
         allCompanies = all
-        detachedCompanies = refreshedDetached
-        searchResults = refreshedSearch
+        // One opened meanwhile isn't among those fetched again: it stays.
+        if let refreshedDetached {
+            for id in detachedIDs { detachedCompanies[id] = refreshedDetached[id] }
+        }
+        for id in catalogIDs { detachedCompanies[id] = nil }
+        // Another search may have been made meanwhile.
+        if searchQuery == query { searchResults = refreshedSearch }
         if !refreshedCounts.isEmpty { scopeCounts = refreshedCounts }
         apply(sends: sends)
         if let firstIndex {
             self.catalog = firstIndex
         }
-        rebuildActivity(from: sends)
+        rebuildActivity(from: self.sends)
         lastLoadFailed = false
         hasLoaded = true
         warmScopes()
@@ -1178,7 +1297,7 @@ final class JobStore {
         guard let email = userEmail else { return }
         let sends = try await SupabaseAPI.fetchSends(userEmail: email, limit: 0)
         apply(sends: sends)
-        rebuildActivity(from: sends)
+        rebuildActivity(from: self.sends, keepingFeed: true)
     }
 
     /// The feed's mails that `search` finds, newest first.
@@ -1194,14 +1313,24 @@ final class JobStore {
 
     /// Build the Activity feed from the send history in the background. A newer
     /// build replaces one still running, and a failed one leaves the feed as it was.
-    private func rebuildActivity(from sends: [MailSend]) {
+    ///
+    /// - Parameter keepingFeed: when only sends changed, so the people already in
+    ///   the feed needn't be fetched again either.
+    private func rebuildActivity(from sends: [MailSend], keepingFeed: Bool = false) {
         activityTask?.cancel()
         isLoadingActivity = true
         // Contacts already in memory aren't fetched again.
         var held: [String: SupabaseAPI.HeldContact] = [:]
-        for company in jobs + allCompanies + Array(detachedCompanies.values) {
-            for contact in company.contacts where held[contact.id] == nil {
-                held[contact.id] = SupabaseAPI.HeldContact(contact, company: company.company)
+        for source in [jobs, allCompanies, Array(detachedCompanies.values)] {
+            for company in source {
+                for contact in company.contacts where held[contact.id] == nil {
+                    held[contact.id] = SupabaseAPI.HeldContact(contact, company: company.company)
+                }
+            }
+        }
+        if keepingFeed {
+            for entry in activity where held[entry.contact.id] == nil {
+                held[entry.contact.id] = SupabaseAPI.HeldContact(entry.contact, company: entry.company)
             }
         }
         activityTask = Task { [weak self, held] in
@@ -1215,23 +1344,40 @@ final class JobStore {
         }
     }
 
-    /// Fresh copies of companies held outside the catalog pages, fetched all at
-    /// once. Best-effort: one that fails or no longer exists is left out.
-    private static func refetch(_ ids: [String]) async -> [String: Job] {
-        await withTaskGroup(of: Job?.self) { group in
-            for id in ids {
-                group.addTask { try? await SupabaseAPI.fetchCompany(id: id) }
+    /// What the feed shows of each of these contacts held in memory.
+    private func heldInfo(_ ids: Set<Contact.ID>) -> [Contact.ID: SupabaseAPI.HeldContact] {
+        var found: [Contact.ID: SupabaseAPI.HeldContact] = [:]
+        for source in [jobs, allCompanies, Array(detachedCompanies.values)] {
+            for company in source {
+                for contact in company.contacts where ids.contains(contact.id) && found[contact.id] == nil {
+                    found[contact.id] = SupabaseAPI.HeldContact(contact, company: company.company)
+                }
             }
-            var fresh: [String: Job] = [:]
-            for await case let job? in group { fresh[job.id] = job }
-            return fresh
         }
+        for entry in activity where ids.contains(entry.contact.id) && found[entry.contact.id] == nil {
+            found[entry.contact.id] = SupabaseAPI.HeldContact(entry.contact, company: entry.company)
+        }
+        return found
+    }
+
+    /// Fresh copies of companies held outside the catalog pages, fetched
+    /// together. Ones that no longer exist are left out; nil when they couldn't
+    /// be fetched.
+    private static func refetch(_ ids: Set<String>) async -> [String: Job]? {
+        guard let found = try? await SupabaseAPI.companies(ids: ids) else { return nil }
+        return Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Install a fresh send history: overlay it onto every company held in
     /// memory.
     private func apply(sends: [MailSend]) {
-        self.sends = sends
+        justRecorded.removeAll { ($0.sentAt ?? .distantPast) < .now.addingTimeInterval(-120) }
+        if justRecorded.isEmpty {
+            self.sends = sends
+        } else {
+            let known = Set(sends.map(\.id))
+            self.sends = justRecorded.filter { !known.contains($0.id) } + sends
+        }
         let byContact = latestSendByContact
         overlaySends(byContact, into: &jobs)
         overlaySends(byContact, into: &allCompanies)
@@ -1355,6 +1501,7 @@ final class JobStore {
 
     /// Run `change` on every held company that `matches`.
     private func forHeld(where matches: (Job) -> Bool, _ change: (inout Job) -> Void) {
+        dropWarm()
         func rewrite(_ companies: [Job]) -> [Job]? {
             guard companies.contains(where: matches) else { return nil }
             return companies.map { company in
@@ -1427,6 +1574,7 @@ final class JobStore {
 
     /// Take these companies out of every held list, favourites included.
     private func removeCompanies(_ ids: Set<String>) {
+        dropWarm()
         jobs.removeAll { ids.contains($0.id) }
         allCompanies.removeAll { ids.contains($0.id) }
         searchResults.removeAll { ids.contains($0.id) }
@@ -1439,8 +1587,8 @@ final class JobStore {
 
     /// Fetch just these companies again and put them in place, with this user's
     /// sends laid over. For a change that touched nothing else.
-    private func refreshCompanies(_ ids: [String]) async {
-        let fresh = await Self.refetch(ids)
+    private func refreshCompanies(_ ids: Set<String>) async {
+        let fresh = await Self.refetch(ids) ?? [:]
         guard !fresh.isEmpty else { return }
         let byContact = latestSendByContact
         for company in fresh.values { replaceCompany(Self.overlaying(byContact, onto: company)) }
@@ -1450,6 +1598,7 @@ final class JobStore {
     /// key changed): everything is fetched again through the new set.
     func accessChanged() async {
         directory = nil
+        dropWarm()
         catalogTask?.cancel()
         catalog = []
         searchResults = []
@@ -1461,14 +1610,48 @@ final class JobStore {
     /// The contact directory, fetched once and shared by every caller until
     /// the contacts change. A failed fetch is tried again on the next ask.
     private func contactDirectory() async throws -> [(companyID: String, contact: Contact)] {
-        if let directory { return try await directory.value }
-        let task = Task { try await SupabaseAPI.fetchContactDirectory() }
+        let task = directory ?? Task { try await SupabaseAPI.fetchContactDirectory() }
         directory = task
         do {
             return try await task.value
         } catch {
             if directory == task { directory = nil }
             throw error
+        }
+    }
+
+    /// Change the directory where it's held, rather than fetch thousands of
+    /// contacts again for one.
+    private func changeDirectory(_ change: @escaping @Sendable (inout [(companyID: String, contact: Contact)]) -> Void) {
+        guard let held = directory else { return }
+        directory = Task.detached(priority: .userInitiated) {
+            var entries = try await held.value
+            change(&entries)
+            return entries
+        }
+    }
+
+    /// File a contact just added.
+    private func fileInDirectory(_ contact: Contact, id: Contact.ID, companyID: String) {
+        var contact = contact
+        contact.id = id
+        contact.vaultID = KeyRing.shared.ownVaultID
+        let added = contact
+        changeDirectory { entries in
+            // Read after it was written, it's there already.
+            guard !entries.contains(where: { $0.contact.id == id }) else { return }
+            entries.append((companyID, added))
+        }
+    }
+
+    /// File contacts as they've just been saved.
+    private func fileInDirectory(_ saved: [Contact]) {
+        guard !saved.isEmpty else { return }
+        let byID = Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        changeDirectory { entries in
+            for index in entries.indices {
+                if let contact = byID[entries[index].contact.id] { entries[index].contact.takeDetails(from: contact) }
+            }
         }
     }
 

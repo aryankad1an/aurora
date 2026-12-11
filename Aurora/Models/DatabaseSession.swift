@@ -25,7 +25,13 @@ actor DatabaseSession {
     /// previous account must not land its session afterwards.
     private var generation = 0
 
+    /// Whether the session the last launch left has been looked for.
+    private var hasRestored = false
+
     private static let refreshKey = "supabase.refreshToken"
+    /// The session itself, with when it ends: it's good for an hour, so a
+    /// launch inside that one starts loading without renewing it first.
+    private static let accessKey = "supabase.accessToken"
     private static let retryDelay: TimeInterval = 60
 
     /// What to send as the bearer: the account's session, renewed when it's
@@ -39,6 +45,7 @@ actor DatabaseSession {
         generation += 1
         let started = generation
         renewal = nil
+        hasRestored = true
         do {
             let session = try await Self.token(grant: "id_token", body: ["provider": "google", "id_token": idToken])
             guard generation == started else { return }
@@ -53,8 +60,8 @@ actor DatabaseSession {
     func signOut() {
         generation += 1
         renewal = nil
-        accessToken = nil
-        expiresAt = .distantPast
+        hasRestored = true
+        forget()
         retryAfter = .distantPast
         Keychain.set(nil, for: Self.refreshKey)
     }
@@ -63,11 +70,11 @@ actor DatabaseSession {
     /// the next request.
     func invalidate(_ token: String) {
         guard token == accessToken else { return }
-        accessToken = nil
-        expiresAt = .distantPast
+        forget()
     }
 
     private func sessionToken() async -> String? {
+        restore()
         if let accessToken, Date.now.addingTimeInterval(60) < expiresAt { return accessToken }
         if let renewal { return await renewal.value }
         guard Date.now >= retryAfter else { return nil }
@@ -107,13 +114,29 @@ actor DatabaseSession {
         accessToken = session.accessToken
         expiresAt = .now.addingTimeInterval(TimeInterval(session.expiresIn ?? 3600))
         retryAfter = .distantPast
+        Keychain.set("\(Int(expiresAt.timeIntervalSince1970)) \(session.accessToken)", for: Self.accessKey)
         if let refresh = session.refreshToken { Keychain.set(refresh, for: Self.refreshKey) }
     }
 
     private func failed() {
+        forget()
+        retryAfter = .now.addingTimeInterval(Self.retryDelay)
+    }
+
+    /// Take up the session the last launch left, once.
+    private func restore() {
+        guard !hasRestored else { return }
+        hasRestored = true
+        guard let parts = Keychain.get(Self.accessKey)?.split(separator: " "), parts.count == 2,
+              let ends = TimeInterval(parts[0]) else { return }
+        accessToken = String(parts[1])
+        expiresAt = Date(timeIntervalSince1970: ends)
+    }
+
+    private func forget() {
         accessToken = nil
         expiresAt = .distantPast
-        retryAfter = .now.addingTimeInterval(Self.retryDelay)
+        Keychain.set(nil, for: Self.accessKey)
     }
 
     // MARK: - Supabase Auth

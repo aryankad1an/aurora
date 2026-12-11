@@ -42,7 +42,7 @@ struct VaultRow: Decodable, Identifiable, Equatable {
 }
 
 /// One account's way into a vault: the vault's key sealed under the account key.
-struct VaultGrant: Decodable, Equatable {
+struct VaultGrant: Codable, Equatable {
     let vaultID: String
     let keyID: String
     let sealedKey: String

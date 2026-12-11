@@ -76,12 +76,17 @@ final class VaultStore {
 
     // MARK: - Launch
 
-    /// Find this account's vault and unlock it if this phone can.
+    /// Find this account's vault and unlock it if this phone can. The keys the
+    /// last launch opened are opened again at once, and checked against the
+    /// database while everything loads (`confirm`).
     func start(email: String) async {
         self.email = email
         KeyRing.shared.clear()
+        opening = nil
+        if openAsLastTime(email: email) { return }
         phase = .checking
         do {
+            async let grants = VaultAPI.grants(email: email)
             guard let vault = try await VaultAPI.vault(ownerEmail: email) else {
                 ownVault = nil
                 phase = .setUp(existing: nil)
@@ -96,9 +101,87 @@ final class VaultStore {
                 phase = .unlock(vault)
                 return
             }
-            try await open(with: accountKey, vault: vault)
+            try await open(with: accountKey, vault: vault, grants: try await grants)
         } catch {
             fail(error)
+        }
+    }
+
+    /// The ways into its vaults this account had at the last launch, each still
+    /// sealed under the account key in the Keychain.
+    private struct Opening: Codable, Equatable {
+        let vaultID: String
+        let keyID: String
+        let grants: [VaultGrant]
+
+        init(vaultID: String, keyID: String, grants: [VaultGrant]) {
+            self.vaultID = vaultID
+            self.keyID = keyID
+            self.grants = grants.sorted { ($0.vaultID, $0.keyID) < ($1.vaultID, $1.keyID) }
+        }
+    }
+
+    /// What this launch opened from memory, until the database has agreed.
+    @ObservationIgnored private var opening: Opening?
+
+    private static func openingFile(_ email: String) -> JSONFile<Opening> {
+        JSONFile(name: "opening-\(email).json", directory: .cachesDirectory)
+    }
+
+    /// The keys are changing: the next launch asks the database for them.
+    private func forgetOpening() {
+        guard let email else { return }
+        Self.openingFile(email).delete()
+    }
+
+    /// Open the keys the last launch opened, without waiting on the database.
+    private func openAsLastTime(email: String) -> Bool {
+        guard let last = Self.openingFile(email).load(), let accountKey = AccountKeychain.load(email: email)
+        else { return false }
+        KeyRing.shared.set(accountKey: accountKey)
+        holdKeys(from: last.grants, accountKey: accountKey)
+        guard KeyRing.shared.vaultKey(last.keyID) != nil else {
+            KeyRing.shared.clear()
+            return false
+        }
+        KeyRing.shared.setOwnVault(id: last.vaultID, keyID: last.keyID)
+        opening = last
+        phase = .ready
+        return true
+    }
+
+    /// Check the keys opened from memory against the database. When they've
+    /// changed since (a key change on another phone, an import added there),
+    /// everything is opened afresh.
+    func confirm() async {
+        guard let opened = opening, let email else { return }
+        do {
+            async let held = VaultAPI.grants(email: email)
+            let vault = try await VaultAPI.vault(ownerEmail: email)
+            let grants = try await held
+            guard opening == opened, self.email == email else { return }
+            opening = nil
+            guard let vault, vault.pendingKeyID == nil, let keyID = vault.keyID,
+                  Opening(vaultID: vault.id, keyID: keyID, grants: grants) == opened else {
+                forgetOpening()
+                phase = .checking
+                // Apart from this: the screen that asked goes, and its work with it.
+                Task {
+                    guard self.email == email else { return }
+                    await start(email: email)
+                }
+                return
+            }
+            ownVault = vault
+        } catch {
+            guard opening == opened else { return }
+            fail(error)
+            return
+        }
+        Task {
+            await refreshImports()
+            // Something stored plain: the next launch seals it as it opens.
+            if let count = try? await plainRowCounts(), count.total > 0 { forgetOpening() }
         }
     }
 
@@ -108,6 +191,8 @@ final class VaultStore {
     }
 
     func signOut() {
+        forgetOpening()
+        opening = nil
         KeyRing.shared.clear()
         email = nil
         ownVault = nil
@@ -119,10 +204,9 @@ final class VaultStore {
     /// Unlock with the account key: open every grant, finish anything left half
     /// done, then hand over to the app. Without a way into its own vault (the
     /// key in this keychain is an old one) it asks to be unlocked instead.
-    private func open(with accountKey: SymmetricKey, vault: VaultRow) async throws {
-        guard let email, let keyID = vault.keyID else { throw VaultError.notSetUp }
+    private func open(with accountKey: SymmetricKey, vault: VaultRow, grants: [VaultGrant]) async throws {
+        guard let keyID = vault.keyID else { throw VaultError.notSetUp }
         KeyRing.shared.set(accountKey: accountKey)
-        let grants = try await VaultAPI.grants(email: email)
         holdKeys(from: grants, accountKey: accountKey)
         guard KeyRing.shared.vaultKey(keyID) != nil else {
             KeyRing.shared.clear()
@@ -130,7 +214,7 @@ final class VaultStore {
             return
         }
         KeyRing.shared.setOwnVault(id: vault.id, keyID: keyID)
-        try await finishOpening(vault: vault, grants: grants)
+        try await finishOpening(vault: vault)
     }
 
     /// Open this account's keys for a check the phone runs with the app
@@ -167,10 +251,10 @@ final class VaultStore {
         }
     }
 
-    private func finishOpening(vault: VaultRow, grants: [VaultGrant]) async throws {
+    private func finishOpening(vault: VaultRow) async throws {
         if vault.pendingKeyID != nil { try await finishKeyChange(vault) }
         try await sealPlainRows()
-        await refreshImports()
+        Task { await refreshImports() }
         progress = nil
         progressDetail = nil
         phase = .ready
@@ -255,9 +339,9 @@ final class VaultStore {
 
     /// The recovery phrase has been seen: seal what's still plain and open the app.
     func continueAfterRecoveryPhrase() async {
-        guard let vault = ownVault, let email else { return }
+        guard let vault = ownVault else { return }
         do {
-            try await finishOpening(vault: vault, grants: try await VaultAPI.grants(email: email))
+            try await finishOpening(vault: vault)
         } catch {
             fail(error)
         }
@@ -273,7 +357,7 @@ final class VaultStore {
         AccountKeychain.save(accountKey, email: email)
         phase = .working("Unlocking…")
         do {
-            try await open(with: accountKey, vault: vault)
+            try await open(with: accountKey, vault: vault, grants: try await VaultAPI.grants(email: email))
         } catch {
             fail(error)
         }
@@ -301,7 +385,7 @@ final class VaultStore {
                 // The account key here is the right one; only the way into the
                 // vault was missing.
                 try await grant(vaultKey, vaultID: vault.id, keyID: keyID, accountKey: held)
-                try await open(with: held, vault: vault)
+                try await open(with: held, vault: vault, grants: try await VaultAPI.grants(email: email))
                 return
             }
             let accountKey = Sealing.newKey()
@@ -331,6 +415,7 @@ final class VaultStore {
     func addImport(_ pending: PendingImport) async throws {
         guard let email, let accountKey = KeyRing.shared.accountKey, let keyID = pending.vault.keyID
         else { throw VaultError.notSetUp }
+        forgetOpening()
         try await grant(pending.key, vaultID: pending.vault.id, keyID: keyID, accountKey: accountKey)
         try await VaultAPI.deleteGrants(email: email, vaultID: pending.vault.id, keeping: keyID)
         KeyRing.shared.add(vaultKey: pending.key, keyID: keyID, vaultID: pending.vault.id)
@@ -341,20 +426,25 @@ final class VaultStore {
     /// Stop reading an imported vault. Its contacts leave every list.
     func removeImport(_ item: Import) async throws {
         guard let email else { return }
+        forgetOpening()
         let held = try await VaultAPI.grants(email: email).filter { $0.vaultID == item.id }
         try await VaultAPI.deleteGrants(email: email, vaultID: item.id)
         KeyRing.shared.remove(vaultID: item.id, keyIDs: held.map(\.keyID))
         imports.removeAll { $0.id == item.id }
+        Task { await refreshImports() }
         await onAccessChanged?()
     }
 
     /// The imported vaults as they stand: their codes now, and whether each
     /// one's key is still the one this account holds.
     func refreshImports() async {
-        guard let email, let grants = try? await VaultAPI.grants(email: email) else { return }
+        guard let email, let grants = try? await VaultAPI.grants(email: email), self.email == email else { return }
         let ownID = ownVault?.id
+        if let vault = ownVault, vault.pendingKeyID == nil, let keyID = vault.keyID {
+            Self.openingFile(email).save(Opening(vaultID: vault.id, keyID: keyID, grants: grants))
+        }
         let ids = Set(grants.map(\.vaultID)).filter { $0 != ownID }.sorted()
-        guard let vaults = try? await VaultAPI.vaults(ids: ids) else { return }
+        guard let vaults = try? await VaultAPI.vaults(ids: ids), self.email == email else { return }
         var list = vaults.map { vault in
             Import(id: vault.id, code: vault.code,
                    isCurrent: grants.contains { $0.vaultID == vault.id && $0.keyID == vault.keyID },
@@ -363,12 +453,21 @@ final class VaultStore {
         list.sort { $0.code < $1.code }
         imports = list
         // Counts are a nicety, fetched after the list is up.
-        if let ownID { ownContactCount = try? await VaultAPI.contactCount(vaultID: ownID) }
-        var counted = list
-        for index in counted.indices {
-            counted[index].contactCount = try? await VaultAPI.contactCount(vaultID: counted[index].id)
+        Task { await countContacts() }
+    }
+
+    /// How many contacts each vault this account reads has, its own included.
+    private func countContacts() async {
+        let ownID = ownVault?.id
+        await withTaskGroup(of: (String, Int?).self) { group in
+            for id in imports.map(\.id) + [ownID].compactMap(\.self) {
+                group.addTask { (id, try? await VaultAPI.contactCount(vaultID: id)) }
+            }
+            for await (id, count) in group {
+                if id == ownID { ownContactCount = count }
+                if let index = imports.firstIndex(where: { $0.id == id }) { imports[index].contactCount = count }
+            }
         }
-        if imports.map(\.id) == counted.map(\.id) { imports = counted }
     }
 
     // MARK: - Settings
@@ -426,6 +525,7 @@ final class VaultStore {
         guard let newUnlocking = await Self.derive(new, salt: newSalt, rounds: rounds) else { throw VaultError.notSetUp }
         let pendingSealed = try Sealing.wrap(newKey, with: newUnlocking,
                                              context: Sealing.vaultKeyContext(vaultID: vault.id, keyID: newKeyID))
+        forgetOpening()
         // The new key goes into the account first, then onto the vault as
         // pending: from here a crash leaves everything needed to finish.
         try await grant(newKey, vaultID: vault.id, keyID: newKeyID, accountKey: accountKey)
@@ -441,6 +541,7 @@ final class VaultStore {
             workLabel = nil
         }
         try await finishKeyChange(pending)
+        Task { await refreshImports() }
         await onAccessChanged?()
     }
 
@@ -508,20 +609,50 @@ final class VaultStore {
 
     // MARK: - Sealing what's still plain
 
+    /// What picks out this account's plain rows, table by table.
+    private struct PlainFilters {
+        let contacts, sends, templates, profile: [URLQueryItem]
+
+        init(email: String, vaultID: String) {
+            let mine = URLQueryItem(name: "user_email", value: "eq.\(email)")
+            let unsealed = URLQueryItem(name: "sealed", value: "is.null")
+            contacts = [URLQueryItem(name: "vault_id", value: "eq.\(vaultID)"), unsealed]
+            sends = [mine, URLQueryItem(name: "or", value: "(subject.not.is.null,body.not.is.null,reply_from.not.is.null,reply_snippet.not.is.null)")]
+            templates = [mine, unsealed]
+            profile = [URLQueryItem(name: "email", value: "eq.\(email)"), unsealed]
+        }
+    }
+
+    private struct PlainCounts {
+        var contacts = 0, sends = 0, templates = 0, profile = 0
+        var total: Int { contacts + sends + templates + profile }
+    }
+
+    /// How much this account still has stored plain, every table counted at once.
+    private func plainRowCounts() async throws -> PlainCounts {
+        guard let email, let vault = ownVault else { return PlainCounts() }
+        let filters = PlainFilters(email: email, vaultID: vault.id)
+        async let contacts = VaultAPI.count("recruiters", filters.contacts)
+        async let sends = VaultAPI.count("mail_sends", filters.sends)
+        async let templates = VaultAPI.count("templates", filters.templates)
+        async let profile = VaultAPI.count("profiles", filters.profile, column: "email")
+        return try await PlainCounts(contacts: contacts, sends: sends, templates: templates, profile: profile)
+    }
+
     /// Seal this account's plain rows: its vault's contacts, then its sends,
     /// templates and profile. Each table's query asks only for plain rows, so
-    /// once done this is four empty reads.
+    /// once done this is four empty counts.
     private func sealPlainRows() async throws {
         guard let email, let vault = ownVault else { return }
-        try await reseal(filters: [URLQueryItem(name: "vault_id", value: "eq.\(vault.id)"),
-                                   URLQueryItem(name: "sealed", value: "is.null")],
+        let plain = try await plainRowCounts()
+        guard plain.total > 0 else { return }
+        let filters = PlainFilters(email: email, vaultID: vault.id)
+        try await reseal(filters: filters.contacts, total: plain.contacts,
                          label: "Encrypting your contacts…") { row in
             try Self.contactRow(row, fields: Self.plainFields(row))
         }
 
-        let mine = URLQueryItem(name: "user_email", value: "eq.\(email)")
-        try await reseal(path: "mail_sends",
-                         filters: [mine, URLQueryItem(name: "or", value: "(subject.not.is.null,body.not.is.null,reply_from.not.is.null,reply_snippet.not.is.null)")],
+        try await reseal(path: "mail_sends", filters: filters.sends, total: plain.sends,
                          label: "Encrypting your mail history…") { row in
             guard let id = row["id"] as? String else { return nil }
             var out = row
@@ -539,7 +670,7 @@ final class VaultStore {
             return out
         }
 
-        try await reseal(path: "templates", filters: [mine, URLQueryItem(name: "sealed", value: "is.null")],
+        try await reseal(path: "templates", filters: filters.templates, total: plain.templates,
                          label: "Encrypting your templates…") { row in
             guard let id = row["id"] as? String else { return nil }
             let template = SealedTemplate(name: row["name"] as? String ?? "", subject: row["subject"] as? String ?? "",
@@ -550,10 +681,7 @@ final class VaultStore {
             return out
         }
 
-        let plainProfile = try await VaultAPI.count("profiles", [URLQueryItem(name: "email", value: "eq.\(email)"),
-                                                                 URLQueryItem(name: "sealed", value: "is.null")],
-                                                     column: "email")
-        if plainProfile > 0, let profile = try await SupabaseAPI.fetchProfile(email: email) {
+        if plain.profile > 0, let profile = try await SupabaseAPI.fetchProfile(email: email) {
             try await SupabaseAPI.upsertProfile(email: email, profile: profile)
         }
     }
@@ -562,9 +690,9 @@ final class VaultStore {
     /// returns it (nil leaves a row as it is). Pages are read in id order and
     /// each starts after the last id seen, so rows left alone are never read
     /// twice and the loop always ends.
-    private func reseal(path: String = "recruiters", filters: [URLQueryItem], label: String,
+    private func reseal(path: String = "recruiters", filters: [URLQueryItem], total: Int? = nil, label: String,
                         transform: ([String: Any]) throws -> [String: Any]?) async throws {
-        let total = try await VaultAPI.count(path, filters)
+        let total = if let total { total } else { try await VaultAPI.count(path, filters) }
         guard total > 0 else { return }
         // Inside the app (a key change from Settings) the app stays up and
         // Settings shows the progress; before it, this is the screen.

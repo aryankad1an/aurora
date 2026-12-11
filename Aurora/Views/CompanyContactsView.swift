@@ -44,11 +44,12 @@ struct CompanyContactsView: View {
             matched = job.contacts
         }
         let sorted = matched.sortedByName()
-        let valid = sorted.filter(\.isValid)
+        var lettered: [Contact] = [], unlettered: [Contact] = []
+        for contact in sorted where contact.isValid {
+            if CatalogEntry.letter(of: contact.displayName) == "#" { unlettered.append(contact) } else { lettered.append(contact) }
+        }
         // Names with no letter to file under come last, as on the slider.
-        return valid.filter { CatalogEntry.letter(of: $0.displayName) != "#" }
-            + valid.filter { CatalogEntry.letter(of: $0.displayName) == "#" }
-            + sorted.filter { !$0.isValid }
+        return lettered + unlettered + sorted.filter { !$0.isValid }
     }
 
     private func rows(_ job: Job) -> [PlainRow] {
@@ -90,7 +91,7 @@ struct CompanyContactsView: View {
             if let contact = job?.contacts.first(where: { $0.id == id }) { contactMenu(contact) }
         }
         .refreshable { await jobStore.load() }
-        .pageTitle(job?.company ?? "")
+        .pageTitle(jobStore.companyName(id: companyID) ?? "")
         .topBarActions(nil, isHidden: job == nil || selection.isSelecting) {
             if let job { menu(job) }
         }
@@ -99,7 +100,7 @@ struct CompanyContactsView: View {
         }
         .selectionActions(
             selection,
-            all: job.map { contacts($0).map(\.id) } ?? [],
+            all: selection.isSelecting ? job.map { contacts($0).map(\.id) } ?? [] : [],
             noun: SelectionNoun(singular: "contact", plural: "contacts"),
             confirmingDelete: $confirmingDelete,
             deleteMessage: "Gone for good, for everyone you've shared them with. Sent and imported ones are kept.",

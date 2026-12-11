@@ -35,7 +35,7 @@ struct RootView: View {
     /// that appears and vanishes inside one is a flicker, not a screen.
     private static let minimumLaunch: Duration = .milliseconds(900)
     /// And on a launch, long enough for the word to finish arriving.
-    private static let arrival: TimeInterval = 1.8
+    private static let arrival: TimeInterval = 1.4
 
     var body: some View {
         Group {
@@ -90,12 +90,12 @@ struct RootView: View {
         }
         // A failed write is the one thing on this screen the user has to act on,
         // so it announces itself before the alert has finished animating in.
-        .sensoryFeedback(trigger: activeError != nil) { _, hasError in
+        .sensoryFeedback(trigger: shownError != nil) { _, hasError in
             hasError ? .error : nil
         }
         // Any write or load that failed, from any screen: all three stores
         // report here. Try Again reloads everything the launch loads.
-        .messageAlert("Something went wrong", message: activeError,
+        .messageAlert("Something went wrong", message: shownError,
                       action: ("Try Again", { retryLoads() }), onDismiss: clearErrors)
     }
 
@@ -113,6 +113,9 @@ struct RootView: View {
     private var activeError: String? {
         jobStore.errorMessage ?? templateStore.errorMessage ?? profileStore.errorMessage
     }
+
+    /// Not until the app is up: a launch that fails says so on its own screen.
+    private var shownError: String? { isBooted ? activeError : nil }
 
     private func clearErrors() {
         jobStore.clearError()
@@ -159,6 +162,7 @@ struct RootView: View {
     /// (`BackgroundCheck`).
     private func boot(email: String) async {
         isBooted = false
+        clearErrors()
         jobStore.userEmail = email
         // An import added or removed, or a key changed: the lists are fetched
         // again through the vaults this account now reads.
@@ -175,7 +179,11 @@ struct RootView: View {
         async let profile: Void = profileStore.load(email: email)
         async let templates: Void = templateStore.load(email: email)
         async let companies: Void = jobStore.load()
-        _ = await (profile, templates, companies)
+        // Opened with the last launch's keys: still the account's?
+        async let keys: Void = vaultStore.confirm()
+        _ = await (profile, templates, companies, keys)
+        // They weren't, or couldn't be checked: another launch takes over.
+        guard !Task.isCancelled, vaultStore.isReady else { return }
 
         // Hold the floor from the moment the launch began, so a slow load spends
         // none of it and a fast one still gets a whole screen rather than a blink.
@@ -186,6 +194,7 @@ struct RootView: View {
         if !UIAccessibility.isReduceMotionEnabled, LaunchClock.time < Self.arrival {
             try? await Task.sleep(for: .seconds(Self.arrival - LaunchClock.time))
         }
+        guard !Task.isCancelled else { return }
         // The word rises to the title's place and the list comes in under it.
         withAnimation(.spring(duration: 0.6, bounce: 0.1)) { isBooted = true }
 

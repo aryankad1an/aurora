@@ -54,7 +54,7 @@ struct CompanyListView: View {
     private var showsIndex: Bool { trimmed.isEmpty && !isFiltering && !jobStore.catalog.isEmpty }
 
     private var rows: [PlainRow] {
-        guard showsIndex else { return companies.map { row($0) } }
+        guard showsIndex else { return found }
         // A company held in full is newer than its line in the index.
         let held = Dictionary(jobStore.allCompanies.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return jobStore.jobs.map { row($0, section: PlainRow.favourites) }
@@ -63,9 +63,27 @@ struct CompanyListView: View {
                 if let job = held[entry.id] {
                     return job.contacts.isEmpty ? nil : row(job, section: entry.letter)
                 }
-                return PlainRow(id: entry.id, title: entry.name, detail: entry.summary, symbol: entry.symbol,
-                                isFavourite: false, section: entry.letter)
+                return row(entry, section: entry.letter)
             }
+    }
+
+    /// What a search or a filter finds. A search looks through the index too:
+    /// its names are all here, so they show while the server is still looking.
+    private var found: [PlainRow] {
+        let held = companies.map { row($0) }
+        guard let search = SearchQuery(trimmed), jobStore.catalogScope == .all else { return held }
+        let shown = Set(held.map(\.id))
+        let index = jobStore.catalog(matching: search)
+            .filter { !shown.contains($0.id) && !jobStore.isTracked($0.id) }
+        guard !index.isEmpty else { return held }
+        return held.filter { $0.isFavourite == true }
+            + (held.filter { $0.isFavourite != true } + index.map { row($0) })
+                .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    private func row(_ entry: CatalogEntry, section: String? = nil) -> PlainRow {
+        PlainRow(id: entry.id, title: entry.name, detail: entry.summary, symbol: entry.symbol,
+                 isFavourite: false, section: section)
     }
 
     private func row(_ job: Job, section: String? = nil) -> PlainRow {
@@ -90,6 +108,7 @@ struct CompanyListView: View {
                 if showsContent {
                     PlainList(rows: rows, query: $query, isLoading: isLoading,
                               onReachEnd: trimmed.isEmpty && !showsIndex ? { Task { await jobStore.loadMoreCompanies() } } : nil,
+                              onShow: jobStore.warm, onSearch: jobStore.prepareSearch,
                               onOpen: { router.path.append($0) },
                               onFavourite: toggleFavourite,
                               filter: filter, empty: empty, selection: selection) { id in
@@ -119,7 +138,7 @@ struct CompanyListView: View {
             .selectionActions(
                 selection,
                 // Every company there is isn't something to act on in one tap.
-                all: showsIndex || !selection.isSelecting ? [] : companies.map(\.id),
+                all: showsIndex || !selection.isSelecting ? [] : rows.map(\.id),
                 noun: SelectionNoun(singular: "company", plural: "companies"),
                 confirmingDelete: $confirmingDelete,
                 deleteMessage: Self.deleteWarning(many: true),
@@ -200,11 +219,8 @@ struct CompanyListView: View {
     /// The same, for several, in the list's order.
     private func withCompanies(_ ids: Set<String>, _ action: @escaping ([Job]) -> Void) {
         Task {
-            var jobs: [Job] = []
-            for id in ids {
-                if let job = await jobStore.loadCompanyIfNeeded(id: id) { jobs.append(job) }
-            }
-            if !jobs.isEmpty { action(jobs.sortedByName()) }
+            let jobs = await jobStore.loadCompanies(ids)
+            if !jobs.isEmpty { action(jobs) }
         }
     }
 

@@ -75,6 +75,10 @@ struct PlainList<RowMenu: View>: View {
     var cascades = true
     /// Called as the last items come into view, for the next page.
     var onReachEnd: (() -> Void)?
+    /// Told of each item as it comes on screen.
+    var onShow: ((String) -> Void)?
+    /// Called as the search field is opened.
+    var onSearch: (() -> Void)?
     let onOpen: (String) -> Void
     var onFavourite: ((String) -> Void)?
     /// Shown above the items, scrolling with them. A search puts it away.
@@ -96,6 +100,7 @@ struct PlainList<RowMenu: View>: View {
     /// What the items do, kept where an item can reach it without being drawn
     /// again whenever the screen hands over new closures.
     @State private var actions = PlainActions<RowMenu>()
+    @FocusState private var isSearching: Bool
 
     private var isSelecting: Bool { selection?.isSelecting ?? false }
 
@@ -112,6 +117,8 @@ struct PlainList<RowMenu: View>: View {
                         prompt: "Search") { filter in
                 Text(filter.title)
             }
+            .searchFocused($isSearching)
+            .onChange(of: isSearching) { if isSearching { onSearch?() } }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
     }
@@ -227,6 +234,7 @@ struct PlainList<RowMenu: View>: View {
                                             removal: .opacity))
                     .onAppear {
                         if row.id == endID { onReachEnd?() }
+                        onShow?(row.id)
                     }
             }
             if isLoading {

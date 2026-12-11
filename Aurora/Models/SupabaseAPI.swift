@@ -39,18 +39,20 @@ enum SupabaseAPI {
         // `select=*` returns whatever columns exist, so whether `domains` is
         // among them says whether its migration has run — known from the first
         // load rather than discovered by a failed save.
-        if let probe = try? decoder.decode([ColumnProbe].self, from: data).first {
+        async let probed = try? decode([ColumnProbe].self, from: data)
+        async let companies = decode([Job].self, from: data)
+        if let probe = await probed?.first {
             domainsColumnMissing = !probe.hasDomains
             fresherColumnsMissing = !probe.hasFresher
             alsoKnownAsColumnMissing = !probe.hasAlsoKnownAs
         }
-        return try await decode([Job].self, from: data)
+        return try await companies
     }
 
     /// Every company with someone this account can read, light enough to fetch
     /// whole: the list's A–Z index. The server caps a reply at 1000 rows.
     static func fetchCatalogIndex() async throws -> [CatalogRow] {
-        try await everyPage {
+        try await everyPage(of: "catalog") {
             try await count("companies", [readableContacts()], column: "id,recruiters!inner(id)")
         } fetch: { offset, page in
             try await fetch([CatalogRow].self, makeRequest(path: "companies", query: [
@@ -64,36 +66,59 @@ enum SupabaseAPI {
     }
 
     /// Every row of a list, in order, where the server gives at most a thousand
-    /// a reply. The rows are counted while the first page comes, so the pages
-    /// after it are asked for together rather than each waiting on the last.
+    /// a reply. As many pages as it took last time are asked for together. The
+    /// first time, the rows are counted while the first page comes, so the pages
+    /// after it needn't each wait on the last.
     private static func everyPage<Row: Sendable>(
+        of list: String,
         count: @escaping @Sendable @MainActor () async throws -> Int,
         fetch: @escaping @Sendable @MainActor (_ offset: Int, _ page: Int) async throws -> [Row]
     ) async throws -> [Row] {
-        let page = 1000
-        async let counted = try? count()
-        var rows = try await fetch(0, page)
-        guard rows.count == page else { return rows }
-
-        let total = await counted ?? 0
-        let pages = try await withThrowingTaskGroup(of: (Int, [Row]).self) { group in
-            for offset in stride(from: page, to: total, by: page) {
-                group.addTask { (offset, try await fetch(offset, page)) }
+        let page = pageRows
+        func pages(_ offsets: StrideTo<Int>) async throws -> [Row] {
+            try await withThrowingTaskGroup(of: (Int, [Row]).self) { group in
+                for offset in offsets { group.addTask { (offset, try await fetch(offset, page)) } }
+                let pages = try await group.reduce(into: [Int: [Row]]()) { $0[$1.0] = $1.1 }
+                return pages.keys.sorted().flatMap { pages[$0] ?? [] }
             }
-            return try await group.reduce(into: [Int: [Row]]()) { $0[$1.0] = $1.1 }
         }
-        for offset in pages.keys.sorted() { rows += pages[offset] ?? [] }
 
-        // Whatever was added since the count, or everything if it failed.
-        while rows.count % page == 0 {
+        var rows: [Row]
+        let expected = listSize(list)
+        // Forgotten until it's been read, so a wrong guess is made only once.
+        setListSize(list, 0)
+        if expected > 0 {
+            rows = try await pages(stride(from: 0, to: expected, by: page))
+        } else {
+            async let counted = try? count()
+            rows = try await fetch(0, page)
+            if rows.count == page { rows += try await pages(stride(from: page, to: await counted ?? 0, by: page)) }
+        }
+
+        // Whatever was added since, or everything if the count failed.
+        while rows.count > 0, rows.count % page == 0 {
             let more = try await fetch(rows.count, page)
             rows += more
             if more.isEmpty { break }
         }
+        setListSize(list, rows.count)
         return rows
     }
 
-    private struct ColumnProbe: Decodable {
+    /// The most rows the server gives in one reply.
+    private static let pageRows = 1000
+
+    /// How many rows a list had when last read whole, so its pages can all be
+    /// asked for at once. Only ever a guess: reading goes on until it ends.
+    private static func listSize(_ list: String) -> Int {
+        UserDefaults.standard.integer(forKey: "listSize.\(list)")
+    }
+
+    private static func setListSize(_ list: String, _ rows: Int) {
+        UserDefaults.standard.set(rows, forKey: "listSize.\(list)")
+    }
+
+    nonisolated private struct ColumnProbe: Decodable, Sendable {
         let hasDomains: Bool
         let hasFresher: Bool
         let hasAlsoKnownAs: Bool
@@ -158,7 +183,7 @@ enum SupabaseAPI {
         foundCompanies += knownAs.filter { found in !foundCompanies.contains { $0.id == found.id } }
         // 3. Companies that employ a matching contact, matched on the phone.
         let employers = Array(contactCompanyIDs.subtracting(foundCompanies.map(\.id)).sorted().prefix(limit))
-        foundCompanies += try await fetchCompanies(ids: Set(employers))
+        foundCompanies += try await companies(ids: Set(employers))
         return foundCompanies.sortedByName()
     }
 
@@ -213,7 +238,7 @@ enum SupabaseAPI {
     static func companies(forDomain domain: String, contactCompanyIDs: Set<String> = []) async throws -> [Job] {
         guard MailDomain.isWellFormed(domain) else { return [] }
         var found = try await companiesListing(domain)
-        found += try await fetchCompanies(ids: contactCompanyIDs.subtracting(found.map(\.id)))
+        found += try await companies(ids: contactCompanyIDs.subtracting(found.map(\.id)))
         return found
     }
 
@@ -249,19 +274,25 @@ enum SupabaseAPI {
         }
     }
 
-    /// Companies by id, with their contacts. One request; none when `ids` is empty.
+    /// Companies by id, with their contacts, a hundred to a request. No
+    /// request when `ids` is empty.
     static func companies(ids: Set<String>) async throws -> [Job] {
-        try await fetchCompanies(ids: ids)
+        try await withThrowingTaskGroup(of: [Job].self) { group in
+            for ids in chunks(ids.sorted()) {
+                let request = makeRequest(path: "companies", query: [
+                    URLQueryItem(name: "select", value: "*,recruiters(*)"),
+                    readableContacts(),
+                    URLQueryItem(name: "id", value: "in.(\(ids.joined(separator: ",")))")
+                ])
+                group.addTask { try await fetch([Job].self, request) }
+            }
+            return try await group.reduce(into: []) { $0 += $1 }
+        }
     }
 
-    private static func fetchCompanies(ids: Set<String>) async throws -> [Job] {
-        guard !ids.isEmpty else { return [] }
-        let request = makeRequest(path: "companies", query: [
-            URLQueryItem(name: "select", value: "*,recruiters(*)"),
-            readableContacts(),
-            URLQueryItem(name: "id", value: "in.(\(ids.sorted().joined(separator: ",")))")
-        ])
-        return try await fetch([Job].self, request)
+    /// `ids` a hundred at a time: more in one request would overflow its URL.
+    private static func chunks(_ ids: [String]) -> [ArraySlice<String>] {
+        stride(from: 0, to: ids.count, by: 100).map { ids[$0..<min($0 + 100, ids.count)] }
     }
 
     /// Fetch a single company by id from Supabase with all contacts and sector.
@@ -351,7 +382,7 @@ enum SupabaseAPI {
             // A mail recorded mid-read lands at the top and pushes every row
             // down one, so a page can start with a row another ended on.
             var seen = Set<String>()
-            return try await everyPage {
+            return try await everyPage(of: "sends") {
                 try await count("mail_sends", [URLQueryItem(name: "user_email", value: "eq.\(userEmail)")])
             } fetch: { offset, page in
                 try await fetchSends(userEmail: userEmail, limit: page, offset: offset)
@@ -421,13 +452,13 @@ enum SupabaseAPI {
             }
         }
 
-        // 50 ids per request (a longer `in.(…)` list overflows the URL), all
-        // chunks at once rather than one after another.
-        let requests = stride(from: 0, to: allIDs.count, by: defaultPageSize).map { start in
+        // A hundred ids per request (a longer `in.(…)` list overflows the URL),
+        // all chunks at once rather than one after another.
+        let requests = chunks(allIDs).map { ids in
             makeRequest(path: "recruiters", query: [
                 URLQueryItem(name: "select", value: "*,companies(name)"),
                 readableContacts(under: nil),
-                URLQueryItem(name: "id", value: "in.(\(allIDs[start..<min(start + defaultPageSize, allIDs.count)].joined(separator: ",")))")
+                URLQueryItem(name: "id", value: "in.(\(ids.joined(separator: ",")))")
             ])
         }
         let pages = try await withThrowingTaskGroup(of: Rows.self) { group in
@@ -447,26 +478,30 @@ enum SupabaseAPI {
         let byID = found
         return await Task.detached(priority: .userInitiated) {
             sends.compactMap { send -> ActivityEntry? in
-                guard let info = byID[send.contactID] else { return nil }
-                var contact = Contact(id: send.contactID, email: info.email, name: info.name, phone: info.phone,
-                                      position: info.position, greetingName: info.greetingName,
-                                      linkedIn: info.linkedIn, location: info.location, isValid: info.isValid,
-                                      isSent: true, sentAt: send.sentAt,
-                                      sentSubject: send.subject, sentBody: send.body,
-                                      repliedAt: send.repliedAt, replyFrom: send.replyFrom,
-                                      replySnippet: send.replySnippet)
-                contact.vaultID = info.vaultID
-                return ActivityEntry(id: send.id, company: info.company, contact: contact)
+                byID[send.contactID].map { entry(for: send, to: $0) }
             }
             .sorted(by: ActivityEntry.newestFirst)
         }.value
+    }
+
+    /// One mail as the Activity feed shows it.
+    nonisolated static func entry(for send: MailSend, to info: HeldContact) -> ActivityEntry {
+        var contact = Contact(id: send.contactID, email: info.email, name: info.name, phone: info.phone,
+                              position: info.position, greetingName: info.greetingName,
+                              linkedIn: info.linkedIn, location: info.location, isValid: info.isValid,
+                              isSent: true, sentAt: send.sentAt,
+                              sentSubject: send.subject, sentBody: send.body,
+                              repliedAt: send.repliedAt, replyFrom: send.replyFrom,
+                              replySnippet: send.replySnippet)
+        contact.vaultID = info.vaultID
+        return ActivityEntry(id: send.id, company: info.company, contact: contact)
     }
 
     /// What the Activity feed needs of a contact, and of the company they're at.
     /// Every detail, not just what the feed shows: a contact opened from
     /// Activity is edited and saved whole, and a field missing here would be
     /// saved as cleared.
-    struct HeldContact: Sendable {
+    nonisolated struct HeldContact: Sendable {
         let name: String
         let email: String
         let phone: String?
@@ -793,11 +828,11 @@ enum SupabaseAPI {
         // A hundred ids a request keeps the URL short, and the requests go out
         // together: one after another, a few hundred mailed contacts held up
         // every reply check by seconds before it had read a thing.
-        let requests = stride(from: 0, to: ids.count, by: 100).map { start in
+        let requests = chunks(ids).map { ids in
             makeRequest(path: "recruiters", query: [
                 URLQueryItem(name: "select", value: "*"),
                 readableContacts(under: nil),
-                URLQueryItem(name: "id", value: "in.(\(ids[start..<min(start + 100, ids.count)].joined(separator: ",")))")
+                URLQueryItem(name: "id", value: "in.(\(ids.joined(separator: ",")))")
             ])
         }
         return try await withThrowingTaskGroup(of: LossyContacts.self) { group in
@@ -814,9 +849,6 @@ enum SupabaseAPI {
     /// server's cap), all in flight at once once the total is known.
     static func fetchContactDirectory() async throws -> [(companyID: String, contact: Contact)] {
         let filter = readableContacts(under: nil)
-        // Checked like any other request: a refused count (an expired key, a
-        // pending migration) says why rather than "Unexpected response".
-        let total = try await count("recruiters", [filter])
         nonisolated struct Row: Decodable, Sendable {
             let companyID: String
             let contact: Contact
@@ -837,8 +869,8 @@ enum SupabaseAPI {
                 rows = kept
             }
         }
-        let page = 1000
-        let requests = stride(from: 0, to: total, by: page).map { offset in
+        let page = pageRows
+        func request(_ offset: Int) -> URLRequest {
             makeRequest(path: "recruiters", query: [
                 URLQueryItem(name: "select", value: "*"), filter,
                 URLQueryItem(name: "order", value: "id"),
@@ -846,18 +878,37 @@ enum SupabaseAPI {
                 URLQueryItem(name: "offset", value: String(offset))
             ])
         }
+        // The pages it took last time go out with the count, and any past
+        // those once it's known.
+        let expected = listSize("contacts")
+        setListSize("contacts", 0)
         let pages = try await withThrowingTaskGroup(of: Rows.self) { group in
-            for request in requests { group.addTask { try await fetch(Rows.self, request) } }
-            return try await group.reduce(into: [Rows]()) { $0.append($1) }
-        }
-        var seen = Set<String>()
-        var rows: [(companyID: String, contact: Contact)] = []
-        for page in pages {
-            for row in page.rows where seen.insert(row.contact.id).inserted {
-                rows.append((row.companyID, row.contact))
+            for offset in stride(from: 0, to: expected, by: page) {
+                let request = request(offset)
+                group.addTask { try await fetch(Rows.self, request) }
             }
+            // Checked like any other request: a refused count (an expired key, a
+            // pending migration) says why rather than "Unexpected response".
+            let total = try await count("recruiters", [filter])
+            let asked = (expected + page - 1) / page * page
+            for offset in stride(from: asked, to: total, by: page) {
+                let request = request(offset)
+                group.addTask { try await fetch(Rows.self, request) }
+            }
+            let pages = try await group.reduce(into: [Rows]()) { $0.append($1) }
+            setListSize("contacts", total)
+            return pages
         }
-        return rows
+        return await Task.detached(priority: .userInitiated) {
+            var seen = Set<String>()
+            var rows: [(companyID: String, contact: Contact)] = []
+            for page in pages {
+                for row in page.rows where seen.insert(row.contact.id).inserted {
+                    rows.append((row.companyID, row.contact))
+                }
+            }
+            return rows
+        }.value
     }
 
     /// Delete several contacts in one request.
@@ -880,25 +931,29 @@ enum SupabaseAPI {
     /// record atomic: previously a network drop halfway through left some of a
     /// run recorded and the rest not, and the unrecorded half would be offered up
     /// for sending again.
+    ///
+    /// Returns them as the history will hold them, so it needn't be read again.
     static func recordSends(userEmail: String, records: [Contact.ID: SentMail],
-                            at date: Date) async throws {
-        guard !records.isEmpty else { return }
+                            at date: Date) async throws -> [MailSend] {
+        guard !records.isEmpty else { return [] }
         func value(_ s: String?) -> Any { (s?.isEmpty ?? true) ? NSNull() : s! }
+        let sends = records.map { id, mail in
+            MailSend(id: UUID().uuidString.lowercased(), contactID: id, sentAt: date, mail: mail)
+        }
 
         // The subject and body are sealed under the account key; when it was
         // sent, to which contact, and Gmail's ids stay readable, so "already
         // mailed" holds whatever happens to the key.
-        let rows: [[String: Any]] = try records.map { id, mail in
-            let sendID = UUID().uuidString.lowercased()
-            return [
-                "id": sendID,
+        let rows: [[String: Any]] = try sends.map { send in
+            [
+                "id": send.id,
                 "user_email": userEmail,
-                "recruiter_id": id,
+                "recruiter_id": send.contactID,
                 "sent_at": iso(date),
-                "sealed": try KeyRing.shared.sealPersonal(SealedMail(subject: mail.subject, body: mail.body),
-                                                          context: Sealing.sendContext(id: sendID)),
-                "gmail_message_id": value(mail.gmailMessageID),
-                "gmail_thread_id": value(mail.gmailThreadID)
+                "sealed": try KeyRing.shared.sealPersonal(SealedMail(subject: send.subject, body: send.body),
+                                                          context: Sealing.sendContext(id: send.id)),
+                "gmail_message_id": value(send.gmailMessageID),
+                "gmail_thread_id": value(send.gmailThreadID)
             ]
         }
 
@@ -918,6 +973,7 @@ enum SupabaseAPI {
             }
             try await write(method: "POST", path: "mail_sends", rows: stripped)
         }
+        return sends
     }
 
     /// Set once a write comes back reporting the reply columns don't exist, so the

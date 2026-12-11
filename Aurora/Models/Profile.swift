@@ -62,6 +62,17 @@ nonisolated struct MailSend: Decodable, Identifiable, Sendable {
 
     var hasReplied: Bool { repliedAt != nil }
 
+    /// A send this phone has just recorded, as the database would give it back.
+    init(id: String, contactID: String, sentAt: Date, mail: SentMail) {
+        self.id = id
+        self.contactID = contactID
+        self.sentAt = sentAt
+        subject = mail.subject
+        body = mail.body
+        gmailMessageID = mail.gmailMessageID
+        gmailThreadID = mail.gmailThreadID
+    }
+
     /// A copy carrying the ids just recovered from the Sent mailbox, so a sync
     /// that recovers a thread can check it for replies in the same pass.
     func attaching(message: GmailAuthStore.SentMessage) -> MailSend {

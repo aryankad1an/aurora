@@ -134,6 +134,30 @@ struct DatabaseSessionTests {
         expect(FakeAuth.calls.suffix(2).map(\.grant), ["refresh_token", "id_token"], "a refused refresh token falls back to Google")
         expect(Keychain.items["supabase.refreshToken"], "refresh-\(FakeAuth.issued)", "and the dead one is replaced")
 
+        print("The next launch")
+        reset()
+        session = DatabaseSession()
+        let left = await session.bearer()
+        session = DatabaseSession()
+        expect(await session.bearer(), left, "a session still good is used again")
+        expect(FakeAuth.calls.count, 1, "without renewing it")
+        await session.invalidate(left)
+        session = DatabaseSession()
+        expect(await session.bearer() != left, true, "one the server turned away isn't")
+        reset()
+        FakeAuth.expiresIn = 30
+        session = DatabaseSession()
+        _ = await session.bearer()
+        session = DatabaseSession()
+        _ = await session.bearer()
+        expect(FakeAuth.calls.map(\.grant), ["id_token", "refresh_token"], "nor is one about to end")
+        reset()
+        session = DatabaseSession()
+        _ = await session.bearer()
+        session = DatabaseSession()
+        await session.signIn(idToken: "someone else")
+        expect(await session.bearer(), "jwt-\(FakeAuth.issued)", "nor the last account's, once another signs in")
+
         print("Expired early")
         reset()
         session = DatabaseSession()
@@ -161,6 +185,7 @@ struct DatabaseSessionTests {
         await session.signOut()
         GmailAuthStore.idToken = nil
         expect(Keychain.items["supabase.refreshToken"] == nil, true, "the refresh token is forgotten")
+        expect(Keychain.items["supabase.accessToken"] == nil, true, "and the session with it")
         expect(await session.bearer(), AppConfig.supabaseAnonKey, "and nothing goes out as the old account")
 
         print(failures == 0 ? "All passed" : "\(failures) failed")
