@@ -159,7 +159,10 @@ struct CompanyContactsView: View {
             CompanyInfo(job: job, links: jobStore.companyLinks[companyID]?.links)
             let bounced = bounced
             if !bounced.isEmpty {
-                BounceSummaryCard(count: bounced.count) {
+                let items = bounced.compactMap { contact in
+                    replySync.bounces[contact.id].map { BouncedContact(bounce: $0, contact: contact, company: job.company) }
+                }
+                BounceSummaryCard(items: items) { detailContact = $0 } onMarkAll: {
                     pendingValidity = ValidityChange(bounced, isValid: false)
                 }
             }

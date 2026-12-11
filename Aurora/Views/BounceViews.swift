@@ -96,13 +96,35 @@ struct BounceCheckBar: View {
     }
 }
 
-/// The card a list of bounces opens with: how many, and the one action that
-/// deals with all of them.
+/// A company's bounces: how many, and the one action that deals with all of
+/// them. A tap opens it onto the addresses, each with why it came back.
 struct BounceSummaryCard: View {
-    let count: Int
+    let items: [BouncedContact]
+    let onOpen: (Contact) -> Void
     let onMarkAll: () -> Void
 
+    @State private var isExpanded = false
+
+    private var count: Int { items.count }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            summary
+            if isExpanded {
+                VStack(spacing: 0) {
+                    ForEach(items) { item in
+                        Divider().overlay(Color.hairline)
+                        row(item)
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+        .panel(accent: .statusInvalid)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var summary: some View {
         // The button drops under the words where they'd squeeze each other.
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
@@ -121,8 +143,38 @@ struct BounceSummaryCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(14)
-        .panel(accent: .statusInvalid)
-        .accessibilityElement(children: .contain)
+        .contentShape(.rect)
+        .onTapGesture(perform: toggle)
+    }
+
+    private func toggle() {
+        Haptics.tap()
+        withAnimation(.spring(duration: 0.4, bounce: 0.12).paced) { isExpanded.toggle() }
+    }
+
+    private func row(_ item: BouncedContact) -> some View {
+        Button {
+            Haptics.tap()
+            onOpen(item.contact)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.contact.email)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.ink)
+                    .lineLimit(2)
+                Text("\(item.contact.displayName) · \(item.bounce.reason.label)")
+                    .font(.footnote)
+                    .foregroundStyle(.inkMuted)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(CardPress())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens this person")
     }
 
     private var mark: some View {
@@ -130,10 +182,21 @@ struct BounceSummaryCard: View {
     }
 
     private var words: some View {
-        Text("\(count) bounced")
-            .font(.headline)
-            .foregroundStyle(.ink)
-            .fixedSize()
+        HStack(spacing: 8) {
+            Text("\(count) bounced")
+                .font(.headline)
+                .foregroundStyle(.ink)
+            Image(systemName: "chevron.down")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.inkMuted)
+                .rotationEffect(.degrees(isExpanded ? -180 : 0))
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(count) bounced")
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, toggle)
     }
 
     private var button: some View {
