@@ -9,7 +9,7 @@ final class MotionSettings {
     static let standardSpeed = 1.0
     static let standardBlur = 0.5
     /// How much faster the app moves at 1 than its animations are written.
-    private static let base = 1.4
+    private static let base = 2.0
 
     /// How fast everything moves: 2 is twice as fast.
     var speed: Double { didSet { store.set(speed, forKey: "motion.speed") } }
