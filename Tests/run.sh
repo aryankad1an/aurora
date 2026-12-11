@@ -25,10 +25,8 @@ run SearchTests -parse-as-library -default-isolation MainActor Aurora/Models/Job
 run WidgetSnapshotTests -parse-as-library Shared/WidgetSnapshot.swift
 run SealingTests -parse-as-library Aurora/Models/Sealing.swift Aurora/Models/KeyRing.swift 
 run PersonalisedLineTests -parse-as-library -default-isolation MainActor Aurora/Models/PersonalisedLineStore.swift Aurora/Models/RecipientName.swift Aurora/Models/MailTemplate.swift Aurora/Support/JSONFile.swift 
-run PromptIdeasTests -parse-as-library Aurora/Models/PromptIdeas.swift Aurora/Models/RecipientName.swift Aurora/Models/MailTemplate.swift
 run RoleTitleTests -parse-as-library Aurora/Models/RoleTitle.swift
-run TextDiffTests -parse-as-library Aurora/Models/TextDiff.swift
-run WritingActionTests -parse-as-library Aurora/Models/WritingAction.swift Aurora/Models/TextDiff.swift 
+run WritingPromptTests -parse-as-library Aurora/Models/WritingPrompt.swift Aurora/Models/WritingPlace.swift Aurora/Models/RecipientName.swift Aurora/Models/MailTemplate.swift
 run DatabaseSessionTests -parse-as-library -default-isolation MainActor Aurora/Models/DatabaseSession.swift
 
 for name in ReplySyncTests EndToEndSyncTests PaginationAndLazyLoadTests CompanyAndUndoTests MutationVerifier; do

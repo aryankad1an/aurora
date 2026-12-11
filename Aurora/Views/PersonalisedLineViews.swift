@@ -41,13 +41,11 @@ struct PersonalisedLineCard: View {
     }
 }
 
-/// Where the line is written: a roomy text box with writing help behind the
-/// sparkles button — to draft a line from notes or refine one — and its changes
-/// shown for review before they're kept.
+/// Where the line is written: by hand in the box, or by Generate under it.
 struct PersonalisedLineSheet: View {
     let company: String
-    /// For drafting a line from scratch.
-    var sector: String?
+    /// What's known about it, for writing help.
+    var job: Job?
 
     @Environment(PersonalisedLineStore.self) private var lines
     @Environment(TemplateStore.self) private var templates
@@ -56,14 +54,17 @@ struct PersonalisedLineSheet: View {
     @State private var saved = ""
     @State private var loaded = false
     @State private var aiFlash = 0
-    @FocusState private var focused: Bool
+    @State private var help = WritingHelp()
 
     /// Where the line goes: the first template with a place for it, so the
     /// model can write it to fit there.
     private var place: WritingPlace {
         let token = MailPlaceholder.companyPersonalised.token
         let template = templates.templates.first { $0.content.contains(token) }
-        return .companyLine(company: company, sector: sector, template: template?.content)
+        let about = WritingPlace.Company(name: company, sector: job?.sector, alsoKnownAs: job?.alsoKnownAs ?? [],
+                                         kind: job?.companyType, roles: job?.fresherRoles ?? [],
+                                         domain: job?.domains.first)
+        return .companyLine(about, template: template?.content, others: lines.others(than: company, limit: 4))
     }
 
     private var hasChanges: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines) != saved }
@@ -74,7 +75,6 @@ struct PersonalisedLineSheet: View {
                 Section {
                     TextEditor(text: $text)
                         .writingToolsBehavior(.disabled)
-                        .focused($focused)
                         .frame(minHeight: 180)
                         .aiAppliedFlash(trigger: aiFlash, cornerRadius: 8,
                                         inset: EdgeInsets(top: -4, leading: -4, bottom: -4, trailing: -4))
@@ -88,19 +88,21 @@ struct PersonalisedLineSheet: View {
                             }
                         }
                 } header: {
-                    // In the header, not the toolbar: a third bar item squeezes
-                    // the company's name out of the title.
                     HStack {
                         Text("Your line")
                         Spacer()
-                        WritingAssistButton(text: $text, place: place) { aiFlash += 1 }
-                        .font(.body.weight(.semibold))
-                        .textCase(nil)
+                        WritingUndoButton(text: $text, help: help)
+                            .font(.body.weight(.semibold))
+                            .textCase(nil)
                     }
                 } footer: {
                     Text("Fills the Company line in a template. Kept on this phone.")
                 }
             }
+            .safeAreaBar(edge: .bottom) {
+                WritingHelpPanel(text: $text, place: place, help: help) { aiFlash += 1 }
+            }
+            .onDisappear { help.stop() }
             .navigationTitle(company)
             .navigationBarTitleDisplayMode(.inline)
             .discardableEdits(hasChanges)
@@ -119,7 +121,6 @@ struct PersonalisedLineSheet: View {
                 loaded = true
                 saved = lines.line(for: company)
                 text = saved
-                if saved.isEmpty { focused = true }
             }
         }
     }

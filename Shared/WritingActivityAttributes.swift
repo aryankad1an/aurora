@@ -7,7 +7,7 @@ import Foundation
 /// the Dynamic Island is where it says it's still waiting for the answer.
 nonisolated struct WritingActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        /// What was asked: "Proofread", "Make it more specific to Stripe".
+        /// What was asked: "Writing a line for Stripe".
         var request: String
         /// When it went to Shortcuts, for the time it's been writing.
         var startedAt: Date

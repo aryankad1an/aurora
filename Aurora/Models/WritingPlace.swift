@@ -1,10 +1,8 @@
 import Foundation
 
-/// Where the text that writing help works on ends up. The model is told this
-/// before every request (`brief`), so it writes for that spot instead of
-/// guessing: a template going to many recruiters, one mail about to be sent,
-/// or the company line that drops into the middle of one. The sheet says the
-/// same to the user, in brief (`summary`).
+/// Where the text that writing help works on ends up: a template going to many
+/// recruiters, one mail about to be sent, or the company line that drops into
+/// the middle of one. `WritingPrompt` writes the request for each.
 enum WritingPlace: Equatable {
     /// The message of a template, filled in for each recipient when it's sent.
     case template(subject: String)
@@ -12,8 +10,9 @@ enum WritingPlace: Equatable {
     case mail(subject: String, recipient: Recipient)
     /// The personalised line for a company: what `{Company-Personalised}`
     /// becomes in mails to people there. `template` is the text of a template
-    /// it sits in, so the line can be written to fit there.
-    case companyLine(company: String, sector: String?, template: String?)
+    /// it sits in, so the line can be written to fit there, and `others` are
+    /// lines already written for other companies, for it not to repeat.
+    case companyLine(Company, template: String?, others: [String])
 
     struct Recipient: Equatable {
         var name: String
@@ -21,69 +20,31 @@ enum WritingPlace: Equatable {
         var company: String
     }
 
-    /// Whether the text works in placeholders such as {Receiver-Name}.
-    var isTemplate: Bool {
-        if case .template = self { return true }
-        return false
+    /// What Aurora knows about a company that could make its line its own.
+    struct Company: Equatable {
+        var name: String
+        var sector: String?
+        /// Its brands and other names.
+        var alsoKnownAs: [String] = []
+        var kind: String?
+        var roles: [String] = []
+        /// Tells apart companies that share a name.
+        var domain: String?
     }
 
-    /// The company a line is written for, which also offers drafting one.
-    var draftSubject: DraftSubject? {
-        guard case .companyLine(let company, let sector, _) = self else { return nil }
-        return DraftSubject(company: company, sector: sector)
+    /// The placeholders the text may use: a template's, and none elsewhere.
+    var placeholders: [String] {
+        if case .template = self { return MailPlaceholder.allCases.map(\.token) }
+        return []
     }
 
-    var ideaKind: PromptIdeas.Kind {
+    /// What's being written, for the Dynamic Island.
+    var title: String {
         switch self {
-        case .template: .template
-        case .mail(_, let recipient): .mail(company: recipient.company.isEmpty ? nil : recipient.company)
-        case .companyLine(let company, let sector, _): .line(company: company, sector: sector)
+        case .template: "Writing your template"
+        case .mail(_, let recipient): recipient.name.isEmpty ? "Writing your mail" : "Writing to \(recipient.name)"
+        case .companyLine(let company, _, _): "Writing a line for \(company.name)"
         }
-    }
-
-    // MARK: - For the model
-
-    /// What the text is and where it goes, put ahead of every request. Written
-    /// without curly braces for the company line, whose rules forbid them: shown
-    /// one, the model copies it.
-    func brief(senderName: String) -> String {
-        let from = senderName.isEmpty ? "the student" : senderName
-        switch self {
-        case .template(let subject):
-            var brief = """
-                About this text: it is the message of \(from)'s email template. When the email is sent, each \
-                placeholder is filled in for the recipient, so the same message goes to many recruiters at \
-                different companies. Keep it right for all of them.
-                """
-            // The app shows them by name, so that's what an instruction calls them.
-            brief += "\nThe instruction may name a placeholder in words: "
-                + MailPlaceholder.allCases.map { "“\($0.shortLabel)” means \($0.token)" }.joined(separator: ", ") + "."
-            if let line = Self.subjectLine(subject) { brief += "\n" + line }
-            return brief
-        case .mail(let subject, let recipient):
-            var to = recipient.name.isEmpty ? "a recruiter" : recipient.name
-            if !recipient.position.isEmpty { to += ", \(recipient.position)" }
-            if !recipient.company.isEmpty { to += " at \(recipient.company)" }
-            var brief = """
-                About this text: it is the message of one email from \(from) to \(to). It is sent from Gmail \
-                exactly as written, so it must read as a finished email to that person.
-                """
-            if let line = Self.subjectLine(subject) { brief += "\n" + line }
-            return brief
-        case .companyLine(let company, let sector, let template):
-            var brief = "About this text: it is \(from)'s personalised line for \(company)"
-            if let sector, !sector.isEmpty { brief += " (\(sector))" }
-            brief += ". It is put into every email \(from) sends to recruiters there, as one or two sentences in the middle of the email."
-            if let template, let spot = Self.spot(in: template, company: company) {
-                brief += " This is where it goes, marked [LINE]:\n\(spot)\nIt must read naturally in that place, without repeating what is around it."
-            }
-            return brief
-        }
-    }
-
-    private static func subjectLine(_ subject: String) -> String? {
-        let trimmed = subject.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : "The email's subject line is: \(trimmed)"
     }
 
     /// The paragraph of `template` that holds the company line, with the line
@@ -119,23 +80,5 @@ enum WritingPlace: Equatable {
         // Anything left in braces is a placeholder the app doesn't know.
         text = text.replacingOccurrences(of: "\\{[^{}]*\\}", with: "", options: .regularExpression)
         return text
-    }
-
-    // MARK: - For the user
-
-    /// What the text is and who it's for, at the top of the sheet.
-    var summary: (systemImage: String, kind: String, title: String) {
-        switch self {
-        case .template:
-            return ("doc.text", "Template", "Goes to many recruiters")
-        case .mail(_, let recipient):
-            var to = recipient.name.isEmpty ? "One recruiter" : "To \(recipient.name)"
-            if !recipient.company.isEmpty { to += " at \(recipient.company)" }
-            return ("envelope", "Mail", to)
-        case .companyLine(let company, let sector, _):
-            var title = "For \(company)"
-            if let sector, !sector.isEmpty { title += " · \(sector)" }
-            return ("building.2", "Company line", title)
-        }
     }
 }

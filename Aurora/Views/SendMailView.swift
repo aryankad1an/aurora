@@ -1266,7 +1266,7 @@ struct MailEditorView: View {
                     HStack {
                         Text("Message")
                         Spacer()
-                        WritingAssistButton(text: $messageBody, place: .mail(subject: subject, recipient: recipient)) { aiFlash += 1 }
+                        WritingHelpButton(text: $messageBody, place: .mail(subject: subject, recipient: recipient)) { aiFlash += 1 }
                             .font(.body.weight(.semibold))
                             .textCase(nil)
                     }

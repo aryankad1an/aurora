@@ -119,7 +119,7 @@ struct CompanyContactsView: View {
         )
         .contactPage($detailContact, company: job?.company ?? "")
         .sheet(item: $editingLine) { job in
-            PersonalisedLineSheet(company: job.company, sector: job.sector)
+            PersonalisedLineSheet(company: job.company, job: job)
         }
         .sheet(item: $composeRequest) { request in
             if let job { SendMailView(job: job, preselect: request.preselect) }

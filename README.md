@@ -110,7 +110,7 @@ the greeting is left out. See `RecipientName` and `MailboxNames`.
 ### Writing help
 
 Requests go to a shortcut called Aurora Writer, which runs Apple's cloud model
-and sends the answer back through the `aurora://` URL scheme. `WritingAssistant`
+and sends the answer back through the `aurora://` URL scheme. `WritingHelp`
 rejects an answer that drops a placeholder.
 
 ### Encryption

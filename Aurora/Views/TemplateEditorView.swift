@@ -138,7 +138,7 @@ struct TemplateEditorView: View {
             .sheet(isPresented: $showingIssues) { IssuesSheet(findings: findings, onFix: replace) }
             .sheet(isPresented: $editingLine) {
                 PersonalisedLineSheet(company: sample.company,
-                                      sector: jobStore.allCompanies.first { $0.company == sample.company }?.sector)
+                                      job: jobStore.allCompanies.first { $0.company == sample.company })
             }
             .onAppear(perform: gatherCatalog)
         }
@@ -245,8 +245,7 @@ struct TemplateEditorView: View {
 
                 Spacer(minLength: 0)
 
-                // What the writing help changes comes up for review before it's kept.
-                WritingAssistButton(text: $content, place: .template(subject: subject)) { aiFlash += 1 }
+                WritingHelpButton(text: $content, place: .template(subject: subject)) { aiFlash += 1 }
                     .font(.body.weight(.medium))
                     .foregroundStyle(.inkMuted)
                     .frame(minWidth: 36, minHeight: 40)

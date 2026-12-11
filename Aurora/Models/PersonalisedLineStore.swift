@@ -29,6 +29,12 @@ final class PersonalisedLineStore {
         lines[Self.key(company)] ?? ""
     }
 
+    /// Up to `limit` lines written for other companies.
+    func others(than company: String, limit: Int) -> [String] {
+        let own = Self.key(company)
+        return lines.filter { $0.key != own }.sorted { $0.key < $1.key }.prefix(limit).map(\.value)
+    }
+
     /// Refile a company's line under its new name, after a rename. A line already
     /// written for the new name is kept rather than overwritten.
     func move(from oldName: String, to newName: String) {
