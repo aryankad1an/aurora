@@ -1004,6 +1004,10 @@ final class JobStore {
         let scope = catalogScope
         async let catalog = SupabaseAPI.fetchAllCompanies(limit: pageLimit, offset: 0, scope: scope)
         async let counts = Self.countScopes()
+        // The first time, the list waits for its index: turning up later, it
+        // would swap the scroll bar for the letters under the user's eyes.
+        let needsIndex = self.catalog.isEmpty
+        async let index = needsIndex ? try? SupabaseAPI.fetchCatalogIndex() : nil
         async let history = SupabaseAPI.fetchSends(userEmail: email, limit: 0)
         async let detached = Self.refetch(Array(detachedCompanies.keys))
         async let search: [Job] = query.isEmpty
@@ -1020,6 +1024,7 @@ final class JobStore {
         let refreshedDetached = (await detached).filter { !catalogIDs.contains($0.key) }
         let refreshedSearch = await search
         let refreshedCounts = await counts
+        let firstIndex = await index
 
         // Server is the source of truth for membership; mirror it into the cache.
         trackedByEmail[email] = companies.map(\.id)
@@ -1035,18 +1040,25 @@ final class JobStore {
         searchResults = refreshedSearch
         if !refreshedCounts.isEmpty { scopeCounts = refreshedCounts }
         apply(sends: sends)
+        if let firstIndex {
+            self.catalog = CatalogEntry.list(firstIndex, replied: repliedContactIDs)
+        }
         rebuildActivity(from: sends)
         lastLoadFailed = false
         hasLoaded = true
         warmScopes()
-        refreshCatalog()
+        if firstIndex == nil { refreshCatalog() }
+    }
+
+    private var repliedContactIDs: Set<String> {
+        Set(latestSendByContact.filter { $0.value.hasReplied }.keys)
     }
 
     /// Fetch the A–Z index again in the background. Best-effort: a failed
     /// fetch leaves the last one showing.
     private func refreshCatalog() {
         catalogTask?.cancel()
-        let replied = Set(latestSendByContact.filter { $0.value.hasReplied }.keys)
+        let replied = repliedContactIDs
         catalogTask = Task {
             guard let rows = try? await SupabaseAPI.fetchCatalogIndex() else { return }
             let entries = await Task.detached { CatalogEntry.list(rows, replied: replied) }.value

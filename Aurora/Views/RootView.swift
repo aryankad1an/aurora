@@ -37,11 +37,6 @@ struct RootView: View {
     /// And on a launch, long enough for the word to finish arriving.
     private static let arrival: TimeInterval = 1.8
 
-    /// How stale a check has to be before returning to the app runs another.
-    /// Without a floor, every glance at the home screen and back would spend a
-    /// request per outstanding thread.
-    private static let resyncAfter: TimeInterval = 15 * 60
-
     var body: some View {
         Group {
             if let email = gmailAuth.connectedEmail {
@@ -136,8 +131,6 @@ struct RootView: View {
             main
                 // The home-screen and Lock Screen widgets' copy of the account.
                 .background { WidgetPublisher() }
-                // Replies arrive while the app is closed, so coming back is
-                // exactly when the answer on screen is most likely to be stale.
                 .onChange(of: scenePhase) { _, phase in
                     guard isBooted, phase == .active else { return }
                     // Back in the app: a scheduled batch may have come due.
@@ -147,10 +140,6 @@ struct RootView: View {
                         replySync.hasUnloadedChanges = false
                         Task { await jobStore.reloadSends() }
                     }
-                    guard !replySync.isSyncing else { return }
-                    let last = replySync.lastSyncedAt ?? .distantPast
-                    guard Date().timeIntervalSince(last) > Self.resyncAfter else { return }
-                    Task { await jobStore.syncReplies(using: replySync) }
                 }
         }
     }
@@ -165,9 +154,9 @@ struct RootView: View {
     /// templates here, companies in the screens' own tasks — which is why the app used
     /// to appear before it had anything to show.
     ///
-    /// Reply syncing is deliberately left out. It is a Gmail request per
-    /// outstanding thread, so it can run for seconds on a busy account; it starts
-    /// once the app is on screen and reports itself on Activity.
+    /// Opening the app doesn't check Gmail for replies and bounces: that's
+    /// Activity's button, or the phone by itself while the app is closed
+    /// (`BackgroundCheck`).
     private func boot(email: String) async {
         isBooted = false
         jobStore.userEmail = email
@@ -222,11 +211,6 @@ struct RootView: View {
         // account's own mail call them? Not awaited — it's a few Gmail reads
         // per address, once.
         Task { await jobStore.lookUpNames() }
-
-        // Only mail since this account's last check (its `ReplyCheckpoint`, kept
-        // per account, so another account's can't stand in for it); an
-        // account's first check reads it all.
-        await jobStore.syncReplies(using: replySync)
     }
 
     /// Hand the queue the two things it deliberately doesn't own: how to deliver a

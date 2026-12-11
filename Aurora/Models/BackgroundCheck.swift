@@ -35,7 +35,7 @@ enum AppServices {
 /// is used, never more than every `interval`, and not at all with Background
 /// App Refresh off or in Low Power Mode — and gives it about half a minute.
 ///
-/// It's the check the app runs on opening, to a smaller budget
+/// It's the check Activity's button runs, to a smaller budget
 /// (`ReplySync.Budget.background`): only threads and notices, at most a few
 /// dozen reads of each, paced like every read (`GmailReadPolicy`). What's over
 /// the budget is read by the next check, never skipped. A check stopped by
@@ -59,8 +59,8 @@ enum BackgroundCheck {
         guard AppServices.gmailAuth.connectedEmail != nil else { return }
         let request = BGAppRefreshTaskRequest(identifier: identifier)
         request.earliestBeginDate = .now.addingTimeInterval(delay)
-        // Refused when Background App Refresh is off: the app checks on
-        // opening, as it always has.
+        // Refused when Background App Refresh is off: there's still
+        // Activity's button.
         Task { try? await BGTaskScheduler.shared.submitTaskRequest(request) }
     }
 
@@ -71,7 +71,7 @@ enum BackgroundCheck {
         defer { schedule(after: sync.wasRateLimited ? rateLimitedInterval : interval) }
         guard let email = AppServices.gmailAuth.connectedEmail else { return }
 
-        // The app, opening in the background, may have begun its own check.
+        // One begun in the app may still be going.
         while sync.isSyncing {
             try? await Task.sleep(for: .milliseconds(500))
             if Task.isCancelled { return }
